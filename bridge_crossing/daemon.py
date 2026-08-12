@@ -154,6 +154,11 @@ class DaemonContext:
         if self._stop.is_set():
             return
         self._stop.set()
+        if self.capture_trigger is not None:
+            try:
+                self.capture_trigger.stop()
+            except Exception as e:
+                _LOG.warning("capture trigger stop failed: %s", e)
         if self.service is not None:
             self.service.stop()
         if self.control is not None:
@@ -234,6 +239,10 @@ class DaemonContext:
                 "approach_total": self._approach_total,
                 "approach_enabled": self.config.approach.enabled,
                 "capture": self.capture_trigger.stats() if self.capture_trigger else {"enabled": False},
+                "capture_trigger_enabled": self.capture_trigger is not None and self.capture_trigger.enabled,
+                "capture_trigger_success": (self.capture_trigger.stats()["armed_total"] if self.capture_trigger else 0),
+                "capture_trigger_failed": (self.capture_trigger.stats()["failed_total"] if self.capture_trigger else 0),
+                "capture_socket_available": os.path.exists(self.config.capture.socket_path) if self.config.capture.enabled else False,
                 "detector_states": self.service.detector.state_count() if self.service else 0,
                 "config_source": self.config.config_source,
                 "control_socket": self.config.control.socket_path if self.config.control.enabled else None,
