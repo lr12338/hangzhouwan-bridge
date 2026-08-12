@@ -8,6 +8,7 @@
   health          通过 control socket 查询健康 (json|text)
   stats           统计聚合 (json|table)
   events          最近事件 (--n 20 --bridge north --direction upstream)
+  approach        最近趋近预警/抓拍ARM (--n 20 --json)
   inspect MMSI    查询单船已知事件
   logs            journalctl -u hangzhouwan-bridge (-n 200 -f)
   preflight       启动前自检 (YAML / env / 网络 / 写权限)
@@ -212,6 +213,40 @@ def cmd_events(args):
         return 1
 
 
+def cmd_approach(args):
+    if not os.path.exists(DEFAULT_SOCKET):
+        print("control socket not found", file=sys.stderr); return 1
+    try:
+        cli = ControlClient(DEFAULT_SOCKET, timeout=5.0)
+        r = cli.call("approach", n=args.n)
+        if r.get("error"):
+            print(f"server error: {r.get('error')}", file=sys.stderr); return 1
+        items = r.get("recent", [])
+        if args.json:
+            print(json.dumps({"total": r.get("total", 0), "recent": items}, ensure_ascii=False, indent=2))
+            return 0
+        print(f"approach_total = {r.get('total', 0)}")
+        if not items:
+            print("(no approach events)")
+            return 0
+        rows = [
+            (
+                time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(e["trigger_ts_ms"] / 1000)),
+                e["bridge"], e["direction"], e["mmsi"],
+                (e.get("ship_name") or "")[:24],
+                f"{e.get('distance_to_gate_m', 0):.0f}",
+                f"{e.get('eta_sec', 0):.0f}",
+                e.get("state", ""),
+            )
+            for e in items
+        ]
+        print(fmt_table(rows, ["time_utc", "bridge", "dir", "mmsi", "name", "dist_m", "eta_s", "state"]))
+        return 0
+    except Exception as e:
+        print(f"approach query failed: {e}", file=sys.stderr)
+        return 1
+
+
 def cmd_inspect(args):
     if not args.mmsi:
         print("usage: bridge-ctl inspect MMSI", file=sys.stderr); return 1
@@ -334,6 +369,10 @@ def parse_args(argv=None):
     s.add_argument("-d", "--direction", default="")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_events)
+    s = sub.add_parser("approach", help="list recent approach (capture ARM) events")
+    s.add_argument("--n", type=int, default=20)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_approach)
     s = sub.add_parser("inspect", help="inspect MMSI history")
     s.add_argument("mmsi", help="MMSI to inspect")
     s.add_argument("--json", action="store_true")

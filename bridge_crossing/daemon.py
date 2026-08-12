@@ -18,12 +18,16 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from typing import Optional
 
 from . import __version__
+from .models import ApproachEvent
 from .config import BridgeCrossingConfig
 from .control import ControlServer
+from .approach import ApproachDetector
 from .detector import CrossingDetector
+from .models import ApproachEvent
 from .persistence import CrossingStore, JsonlRollingStore
 from .service import BridgeCrossingService
 from .sources import AisSource
@@ -52,6 +56,8 @@ class DaemonContext:
         self._mqtt_dropped = 0
         self._records_seen = 0
         self._disk_full = False
+        self._approach_total = 0
+        self._approach_recent: deque = deque(maxlen=50)
 
     # ---- 生命周期 ----
     def install_signal_handlers(self) -> None:
@@ -118,6 +124,7 @@ class DaemonContext:
             store=self.store,
             on_event=self._on_event,
             on_source_status=self._on_source_status,
+            on_approach=self._on_approach,
         )
         # 周期统计日志
         self._stats_thread = threading.Thread(
@@ -171,6 +178,15 @@ class DaemonContext:
             except Exception as e:
                 _LOG.exception("alerts write unexpected error: %s", e)
 
+    def _on_approach(self, event: ApproachEvent) -> None:
+        self._approach_total += 1
+        self._approach_recent.append(event.to_dict())
+        _LOG.info(
+            "approach arm | bridge=%s direction=%s mmsi=%s dist=%.0fm eta=%.0fs",
+            event.bridge, event.direction, event.mmsi,
+            event.distance_to_gate_m, event.eta_sec,
+        )
+
     def _on_source_status(self, status: dict) -> None:
         self._mqtt_connected = bool(status.get("connected"))
         self._mqtt_received = int(status.get("received", 0))
@@ -194,6 +210,8 @@ class DaemonContext:
                 "records_seen": self._records_seen,
                 "events_today": self.stats.events_today(),
                 "events_total": self.stats.total(),
+                "approach_total": self._approach_total,
+                "approach_enabled": self.config.approach.enabled,
                 "detector_states": self.service.detector.state_count() if self.service else 0,
                 "config_source": self.config.config_source,
                 "control_socket": self.config.control.socket_path if self.config.control.enabled else None,
@@ -232,6 +250,12 @@ class DaemonContext:
         c.set_handler("stats", stats)
         c.set_handler("events", events)
         c.set_handler("inspect", inspect)
+        def approach(req: dict) -> dict:
+            n = int((req or {}).get("n", 20))
+            items = list(self._approach_recent)[-max(1, n):]
+            return {"total": self._approach_total, "recent": items, "count": len(items)}
+
+        c.set_handler("approach", approach)
         c.set_handler("reload", reload)
 
     def _health_status(self) -> str:

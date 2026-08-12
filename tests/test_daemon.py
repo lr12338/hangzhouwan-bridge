@@ -137,3 +137,77 @@ def test_daemon_control_socket_ping():
             assert r["pong"] is True
         finally:
             srv.stop()
+
+
+def _approach_recs(gate, mmsi, n=80):
+    """沿轴趋近并过孔的轨迹（speed 与位移一致），供 daemon approach 测试。"""
+    from bridge_crossing.approach import KNOTS_TO_MPS
+    from bridge_crossing.geo import _m_per_deg_lon, _M_PER_DEG_LAT
+    speed = 10.0
+    vel = speed * KNOTS_TO_MPS
+    start_along = gate.nav_along - 700
+    ts0 = int(time.time() * 1000)
+    recs = []
+    for i in range(n):
+        along = start_along + vel * (i * 3)
+        mx = gate.axis_dx * along
+        my = gate.axis_dy * along
+        lon = gate.down_lon + mx / _m_per_deg_lon(gate.down_lat)
+        lat = gate.down_lat + my / _M_PER_DEG_LAT
+        recs.append(AisRecord(mmsi=mmsi, lon=lon, lat=lat, speed=speed, course=0.0,
+                              ais_timestamp=ts0 + i * 3000, source_topic="test"))
+    return recs
+
+
+def test_daemon_approach_wiring():
+    """service on_approach 回调 + control approach 命令端到端。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        sock = os.path.join(tmp, "bridge.sock")
+        events_dir = os.path.join(tmp, "events")
+        alerts_dir = os.path.join(tmp, "alerts")
+        os.makedirs(events_dir); os.makedirs(alerts_dir)
+        gate = GateLine(
+            bridge="north",
+            down_lon=121.05417, down_lat=30.56808,
+            nav_lon=121.04725,  nav_lat=30.56507,
+            up_lon=121.03568,   up_lat=30.55877,
+            range_along_axis_m=2000.0,
+        )
+        recs = _approach_recs(gate, "9101", n=80)
+        cfg = _make_config(sock, events_dir, alerts_dir, recs)
+        cfg.approach.enabled = True
+        from bridge_crossing.service import BridgeCrossingService
+        from bridge_crossing.persistence import JsonlRollingStore
+        from bridge_crossing.stats import EventStats
+        from bridge_crossing.store_alerts import AlertStore
+        from bridge_crossing.control import ControlServer, ControlClient
+        ctx = DaemonContext(cfg)
+        ctx.stats = EventStats()
+        ctx.alerts = AlertStore(output_dir=alerts_dir)
+        ctx.control = ControlServer(sock)
+        ctx._bind_control_handlers()
+        ctx.control.start()
+        ctx.store = JsonlRollingStore(output_dir=events_dir, flush_every=1)
+        ctx.service = BridgeCrossingService(
+            cfg, ctx.store,
+            source=StubAisSource(records=recs),
+            on_event=ctx._on_event,
+            on_source_status=ctx._on_source_status,
+            on_approach=ctx._on_approach,
+        )
+        t = threading.Thread(target=ctx.service._run, daemon=True)
+        t.start()
+        time.sleep(2.0)
+        ctx.request_stop()
+        t.join(timeout=3.0)
+        # approach 回调已触发
+        assert ctx._approach_total == 1, f"approach_total={ctx._approach_total}"
+        assert ctx.service.approach_count == 1
+        # control 命令可查
+        r = ControlClient(sock).call("approach", n=10)
+        assert r["total"] == 1
+        assert r["recent"][0]["mmsi"] == "9101"
+        assert r["recent"][0]["bridge"] == "north"
+        ctx.control.stop()
+        ctx.store.close()
+        ctx.alerts.close()

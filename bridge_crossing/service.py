@@ -8,9 +8,10 @@ import threading
 import time
 from typing import Callable, Optional
 
+from .approach import ApproachDetector
 from .config import BridgeCrossingConfig
 from .detector import CrossingDetector
-from .models import CrossingEvent
+from .models import CrossingEvent, ApproachEvent
 from .persistence import CrossingStore
 from .sources import AisSource, build_source
 
@@ -27,6 +28,7 @@ class BridgeCrossingService:
         source: Optional[AisSource] = None,
         on_event: Optional[Callable[[CrossingEvent], None]] = None,
         on_source_status: Optional[Callable[[dict], None]] = None,
+        on_approach: Optional[Callable[[ApproachEvent], None]] = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -35,12 +37,20 @@ class BridgeCrossingService:
             min_crossing_interval_sec=config.gate.min_crossing_interval_sec,
             min_displacement_m=config.gate.min_displacement_m,
         )
+        self.approach_detector: Optional[ApproachDetector] = (
+            ApproachDetector(
+                gates=config.build_gates(),
+                params=config.approach.build_params(),
+            ) if config.approach.enabled else None
+        )
         self.source: AisSource = source or self._build_default_source()
         self.on_event = on_event
         self.on_source_status = on_source_status
+        self.on_approach = on_approach
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.events_count = 0
+        self.approach_count = 0
         self.records_seen = 0
         self.start_time = time.time()
         self._setup_logging()
@@ -132,6 +142,20 @@ class BridgeCrossingService:
                                 self.on_event(event)
                             except Exception as e:
                                 _LOG.warning("on_event callback failed: %s", e)
+                if self.approach_detector is not None:
+                    aev = self.approach_detector.on_record(rec)
+                    if aev is not None:
+                        self.approach_count += 1
+                        _LOG.info(
+                            "approach | bridge=%s direction=%s mmsi=%s name=%s dist=%.0fm eta=%.0fs ts=%d",
+                            aev.bridge, aev.direction, aev.mmsi, aev.ship_name,
+                            aev.distance_to_gate_m, aev.eta_sec, aev.trigger_ts_ms,
+                        )
+                        if self.on_approach is not None:
+                            try:
+                                self.on_approach(aev)
+                            except Exception as e:
+                                _LOG.warning("on_approach callback failed: %s", e)
                 if time.time() - last_stats_t > 30:
                     self._log_stats()
                     last_stats_t = time.time()
@@ -155,7 +179,8 @@ class BridgeCrossingService:
     def _log_stats(self) -> None:
         s = self.store.stats() if hasattr(self.store, "stats") else {}
         _LOG.info(
-            "stats | records=%d events=%d states=%d store=%s",
-            self.records_seen, self.events_count,
-            self.detector.state_count(), s,
+            "stats | records=%d events=%d approaches=%d states=%d astates=%d store=%s",
+            self.records_seen, self.events_count, self.approach_count,
+            self.detector.state_count(),
+            self.approach_detector.state_count() if self.approach_detector else 0, s,
         )
