@@ -204,3 +204,37 @@ sudo ln -sfn /opt/hangzhouwan-bridge/releases/v0.3.0 /opt/hangzhouwan-bridge/cur
 sudo systemctl start hangzhouwan-bridge.service
 bridge-ctl version  # 确认升级
 ```
+
+## 抓拍 (bridge_capture_app) 集成
+
+> 2026-08-12 状态：抓拍服务在 `bm1684` 上已 IDLE 起来，bmodel 加载、UDS
+> 监听正常；AIS 自动 trigger (`bridge.yaml::capture.enabled`) 仍为 false
+> 等待 ROI 校准。详见 `../CHANGELOG.md` 与 `../docs/DEPLOY.md` 抓拍章节。
+
+```bash
+# 抓拍服务状态（独立于 bridge）
+systemctl status hangzhouwan-bridge-capture
+journalctl -u hangzhouwan-bridge-capture -n 100
+
+# 手工 ARM（不经 AIS，独立触发一次抓拍）
+# 见 hangzhouwan/docs/bridge-capture.md “手工 ARM 测试” 一节。
+
+# 抓拍目录
+find /data/hangzhouwan/bridge/captures/ready -maxdepth 1 -type f -name '*.jpg' -ls
+find /data/hangzhouwan/bridge/captures/failed -maxdepth 1 -type f -name '*.json' -ls
+
+# 开启 AIS 自动 trigger（仅在 ROI 校准后）
+sudo sed -i 's/enabled: false/enabled: true/' /etc/hangzhouwan/bridge.yaml
+sudo systemctl restart hangzhouwan-bridge.service   # 只重启 bridge，不要 restart target
+
+# 关闭 AIS 自动 trigger（不影响 A/B）
+sudo sed -i 's/enabled: true/enabled: false/' /etc/hangzhouwan/bridge.yaml
+sudo systemctl restart hangzhouwan-bridge.service
+```
+
+## 已知限制
+
+- `bridge_crossing/stats.py::snapshot()` 已包含 `events_today` 字段。
+  旧版本每 30s 一条 `WARNING | stats loop error: 'events_today'` 已修复。
+- `bridge-ctl approach` 子命令未实现，使用 `bridge-ctl events -n 20` 查
+  最近事件，或 `journalctl -u hangzhouwan-bridge | grep 'approach arm'`。
