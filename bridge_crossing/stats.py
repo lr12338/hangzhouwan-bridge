@@ -90,6 +90,7 @@ class EventStats:
                 "schema_version": SCHEMA_VERSION,
                 "uptime_s": int((time.time() * 1000 - self._start_ts_ms) / 1000),
                 "events_total": self._events_total,
+                "events_today": self.events_today(),
                 "events_recent_kept": len(self._recent),
                 "by_bridge": dict(self._by_bridge),
                 "by_direction": dict(self._by_direction),
