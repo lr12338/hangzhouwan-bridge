@@ -305,7 +305,7 @@ class BridgeCrossingConfig:
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
     control: ControlConfig = field(default_factory=ControlConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
-    approach: ApproachConfig = field(default_factory=ApproachConfig)
+    approach: ApproachConfig = field(default_factory=lambda: ApproachConfig.from_dict({}))
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     config_path: Optional[str] = None
     config_source: str = "yaml"  # "yaml" | "env"
