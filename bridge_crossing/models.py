@@ -112,3 +112,61 @@ class CrossingEvent:
     @property
     def dedupe_key(self) -> str:
         return f"{self.mmsi}:{self.nav_hole_ts_ms}:{self.bridge}"
+
+
+@dataclass
+class ApproachEvent:
+    """船舶即将穿越通航孔的预警事件（早于 CrossingEvent，用于驱动视频抓拍）。"""
+    event_id: str
+    mmsi: str
+    ship_name: str
+    bridge: str
+    direction: str
+    trigger_ts_ms: int
+    lon: float
+    lat: float
+    speed: float
+    course: float
+    distance_to_gate_m: float
+    eta_sec: float
+    state: str = "ARMED"
+    schema_version: int = field(default=1)
+
+    @classmethod
+    def new(
+        cls,
+        mmsi: str,
+        ship_name: str,
+        bridge: str,
+        direction: str,
+        trigger_ts_ms: int,
+        lon: float,
+        lat: float,
+        speed: float,
+        course: float,
+        distance_to_gate_m: float,
+        eta_sec: float,
+        state: str = "ARMED",
+    ) -> "ApproachEvent":
+        return cls(
+            event_id=str(uuid.uuid4()),
+            mmsi=str(mmsi),
+            ship_name=ship_name or "",
+            bridge=bridge,
+            direction=direction,
+            trigger_ts_ms=int(trigger_ts_ms),
+            lon=float(lon),
+            lat=float(lat),
+            speed=float(speed),
+            course=float(course),
+            distance_to_gate_m=float(distance_to_gate_m),
+            eta_sec=float(eta_sec),
+            state=state,
+        )
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @property
+    def dedupe_key(self) -> str:
+        return f"{self.mmsi}:{self.bridge}:{self.trigger_ts_ms}"

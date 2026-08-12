@@ -3,9 +3,10 @@
 
 独立可运行的解耦包：数据源 / 算法 / 持久化通过抽象接口组合。
 """
-from .models import AisRecord, CrossingEvent, Bridge, Direction
+from .models import AisRecord, CrossingEvent, ApproachEvent, Bridge, Direction
 from .gate import GateLine
 from .detector import CrossingDetector
+from .approach import ApproachDetector, ApproachParams, ApproachState
 from .persistence import (
     CrossingStore,
     JsonlRollingStore,
@@ -25,12 +26,16 @@ __all__ = [
     # 数据模型
     "AisRecord",
     "CrossingEvent",
+    "ApproachEvent",
     "Bridge",
     "Direction",
     # 几何
     "GateLine",
     # 算法
     "CrossingDetector",
+    "ApproachDetector",
+    "ApproachParams",
+    "ApproachState",
     # 持久化
     "CrossingStore",
     "JsonlRollingStore",

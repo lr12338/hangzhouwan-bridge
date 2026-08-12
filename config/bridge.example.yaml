@@ -48,6 +48,27 @@ daemon:
   event_log_every: 1000
   reload_on_sigusr1: false
 
+# 趋近预警 (ApproachDetector) -> 驱动视频抓拍 ARM
+# north/south 独立参数；初值，最终以 replay 数据验证后调整
+approach:
+  enabled: true
+  north:
+    arm_eta_sec: 90            # ETA <= 该值时 ARM（提前量目标）
+    max_distance_m: 800        # 仅跟踪沿轴距离 <= 该值的船
+    min_samples: 3             # 确认趋近所需最少 AIS 样本
+    min_forward_displacement_m: 30  # 窗口内净前向位移下限（抗抖动）
+    max_cross_track_m: 500     # 横向偏离上限
+    session_timeout_sec: 180   # ARM 后无过孔则 EXPIRED
+    cooldown_sec: 60           # 过孔/超时后冷却
+  south:
+    arm_eta_sec: 120
+    max_distance_m: 1200
+    min_samples: 3
+    min_forward_displacement_m: 30
+    max_cross_track_m: 500
+    session_timeout_sec: 240
+    cooldown_sec: 60
+
 # 桥坐标 (lon, lat)
 bridges:
   north:

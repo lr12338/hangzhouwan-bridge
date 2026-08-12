@@ -69,6 +69,28 @@ DEFAULT_DAEMON = {
     "reload_on_sigusr1": False,
 }
 
+DEFAULT_APPROACH = {
+    "enabled": True,
+    "north": {
+        "arm_eta_sec": 90,
+        "max_distance_m": 800,
+        "min_samples": 3,
+        "min_forward_displacement_m": 30,
+        "max_cross_track_m": 500,
+        "session_timeout_sec": 180,
+        "cooldown_sec": 60,
+    },
+    "south": {
+        "arm_eta_sec": 120,
+        "max_distance_m": 1200,
+        "min_samples": 3,
+        "min_forward_displacement_m": 30,
+        "max_cross_track_m": 500,
+        "session_timeout_sec": 240,
+        "cooldown_sec": 60,
+    },
+}
+
 
 @dataclass
 class MqttConfig:
@@ -188,6 +210,66 @@ class DaemonConfig:
 
 
 @dataclass
+class ApproachBridgeConfig:
+    arm_eta_sec: float = 90.0
+    max_distance_m: float = 800.0
+    min_samples: int = 3
+    min_forward_displacement_m: float = 30.0
+    max_cross_track_m: float = 500.0
+    session_timeout_sec: float = 180.0
+    cooldown_sec: float = 60.0
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ApproachBridgeConfig":
+        merged = {}
+        merged.update(d or {})
+        return cls(
+            arm_eta_sec=float(merged.get("arm_eta_sec", 90.0)),
+            max_distance_m=float(merged.get("max_distance_m", 800.0)),
+            min_samples=int(merged.get("min_samples", 3)),
+            min_forward_displacement_m=float(merged.get("min_forward_displacement_m", 30.0)),
+            max_cross_track_m=float(merged.get("max_cross_track_m", 500.0)),
+            session_timeout_sec=float(merged.get("session_timeout_sec", 180.0)),
+            cooldown_sec=float(merged.get("cooldown_sec", 60.0)),
+        )
+
+
+@dataclass
+class ApproachConfig:
+    enabled: bool = True
+    north: ApproachBridgeConfig = field(default_factory=ApproachBridgeConfig)
+    south: ApproachBridgeConfig = field(default_factory=ApproachBridgeConfig)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ApproachConfig":
+        merged = dict(DEFAULT_APPROACH)
+        merged.update(d or {})
+        return cls(
+            enabled=bool(merged.get("enabled", True)),
+            north=ApproachBridgeConfig.from_dict(merged.get("north", {})),
+            south=ApproachBridgeConfig.from_dict(merged.get("south", {})),
+        )
+
+    def params_for(self, bridge: str):
+        from .approach import ApproachParams
+        b = getattr(self, bridge, None)
+        if b is None:
+            return ApproachParams()
+        return ApproachParams(
+            arm_eta_sec=b.arm_eta_sec,
+            max_distance_m=b.max_distance_m,
+            min_samples=b.min_samples,
+            min_forward_displacement_m=b.min_forward_displacement_m,
+            max_cross_track_m=b.max_cross_track_m,
+            session_timeout_sec=b.session_timeout_sec,
+            cooldown_sec=b.cooldown_sec,
+        )
+
+    def build_params(self):
+        return {name: self.params_for(name) for name in ("north", "south")}
+
+
+@dataclass
 class BridgeCrossingConfig:
     environment: str = "development"
     log_level: str = "INFO"
@@ -200,6 +282,7 @@ class BridgeCrossingConfig:
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
     control: ControlConfig = field(default_factory=ControlConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
+    approach: ApproachConfig = field(default_factory=ApproachConfig)
     config_path: Optional[str] = None
     config_source: str = "yaml"  # "yaml" | "env"
 
@@ -222,6 +305,7 @@ class BridgeCrossingConfig:
             alerts=AlertsConfig.from_dict(d.get("alerts", {})),
             control=ControlConfig.from_dict(d.get("control", {})),
             daemon=DaemonConfig.from_dict(d.get("daemon", {})),
+            approach=ApproachConfig.from_dict(d.get("approach", {})),
             config_path=path,
         )
 
