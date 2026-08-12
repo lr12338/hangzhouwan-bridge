@@ -41,6 +41,12 @@ assert os.path.isfile(os.path.join(rel, "VERSION"))
 print("manifest verified")
 PY
 
+# 源码可读性：daemon (hangzhouwan-business, group hangzhouwan) 必须能读 .py
+_SRC_MODE="$(stat -c %a "$REL/bridge_crossing/__init__.py" 2>/dev/null || echo 0)"
+if [[ $(( 8#${_SRC_MODE} & 044 )) -eq 0 ]]; then
+  echo "  FAIL: bridge_crossing source mode=${_SRC_MODE} not readable by group/other (daemon cannot import)"; ok=1
+else say "source readable (mode=${_SRC_MODE})"; fi
+
 # venv 冒烟
 if "$REL/venv/bin/python3" -c "import bridge_crossing.daemon, bridge_crossing.capture_trigger" 2>/dev/null; then
   say "venv import smoke ok"

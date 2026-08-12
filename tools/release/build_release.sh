@@ -79,6 +79,11 @@ fi
 # 冒烟: 可导入主模块
 "$STAGE_REL/venv/bin/python3" -c "import bridge_crossing, bridge_crossing.daemon, bridge_crossing.capture_trigger; print('venv smoke OK')"
 
+# 3.5) 规范化权限：源码/配置对 group/other 可读，bin 可执行
+#      (源仓库 umask 077 导致文件 600/700；不规范化则 a-w 后 daemon 无法读取)
+chmod -R a+rX "$STAGE_REL"
+chmod -R a+rx "$STAGE_REL/bin" 2>/dev/null || true
+
 # 4) sha256sum.txt（覆盖除 venv/ 与自身外的所有文件；venv 由 requirements.lock 保证可复现）
 echo "==> generating sha256sum.txt"
 (
