@@ -1,43 +1,54 @@
 # 日常运维手册 (RUNBOOK)
 
+`hangzhouwan-bridge` 在 `bm1684` 上的运维速查。
+
+📦 项目: <https://github.com/lr12338/hangzhouwan-bridge>
+📍 安装: `/opt/hangzhouwan-bridge/current` (symlink)
+🔧 CLI: `/usr/local/bin/bridge-ctl`
+🩺 Socket: `/run/hangzhouwan/bridge.sock`
+📂 数据: `/data/hangzhouwan/bridge/logs/bridge/`
+
 ## 服务控制
 
 ```bash
-# 启动 / 停止 / 重启
+# systemctl (原生命令)
 sudo systemctl start   hangzhouwan-bridge.service
 sudo systemctl stop    hangzhouwan-bridge.service
 sudo systemctl restart hangzhouwan-bridge.service
-
-# 开机自启
 sudo systemctl enable  hangzhouwan-bridge.service
 sudo systemctl disable hangzhouwan-bridge.service
-
-# 当前状态
 sudo systemctl is-active hangzhouwan-bridge.service
 sudo systemctl is-enabled hangzhouwan-bridge.service
 ```
 
-`bridge-ctl` 是友好的封装：
+`bridge-ctl` 封装（无需 sudo 也能查状态；启停仍需 sudo）：
 
 ```bash
-sudo -u hangzhouwan-business /opt/hangzhouwan-bridge/current/bin/bridge-ctl {start|stop|restart|enable|disable}
+sudo bridge-ctl start|stop|restart|enable|disable
 ```
 
 ## 状态 / 健康
 
 ```bash
-# 一行看状态 + 关键计数
-sudo -u hangzhouwan-business bridge-ctl status
+# 速读
+bridge-ctl status
+# === hangzhouwan-bridge.service ===
+#   active:   active
+#   enabled:  enabled
+#   health:   HEALTHY  (uptime=15.4s)
+#   events:   today=6 total=6
+#   source:   mqtt_connected=True received=442 decoded=362
+#   states:   458
 
 # 详细健康 (HEALTHY/DEGRADED/FAILED)
-sudo -u hangzhouwan-business bridge-ctl health
-sudo -u hangzhouwan-business bridge-ctl health --json
+bridge-ctl health
+bridge-ctl health --json
 ```
 
-返回值：
-- `HEALTHY` — MQTT 已连接，事件正常
-- `DEGRADED` — MQTT 断开或磁盘满；服务不退出，会自愈
-- `FAILED` — 长期异常，需介入 (连续 5 分钟无数据且 source 报错)
+健康状态语义：
+- `HEALTHY` — MQTT 已连接 + 事件正常
+- `DEGRADED` — MQTT 断开 / 磁盘满；服务不退出，会自愈
+- `FAILED` — 长期异常需介入
 - `STARTING` — 启动 < 30s 还未确认 MQTT
 
 ## 统计查询
@@ -45,13 +56,15 @@ sudo -u hangzhouwan-business bridge-ctl health --json
 ```bash
 # 表格输出
 bridge-ctl stats
-# 字段：events_total / by_bridge / by_direction / by_bridge_direction / hourly[24] / top_ships[10]
+# events_total = 6     by_bridge: {north: 6, south: 0}
+# uptime_s     = 6840  by_direction: {upstream: 5, downstream: 1}
+# top_ships: MMSI 414402160 count 2; ...
 
 # JSON 给下游消费
 bridge-ctl stats --json | jq '.by_bridge, .by_direction, .top_ships[:3]'
 ```
 
-详见 [STATS.md](STATS.md)。
+字段说明见 [docs/STATS.md](STATS.md)。
 
 ## 事件查询
 
@@ -67,6 +80,8 @@ bridge-ctl inspect 412345678
 bridge-ctl inspect 412345678 --json
 ```
 
+输出列：`time_utc / bridge / dir / mmsi / name / lat / lon / spd`
+
 ## 日志
 
 ```bash
@@ -76,28 +91,39 @@ journalctl -u hangzhouwan-bridge -n 200 --no-pager
 # 实时跟踪
 journalctl -u hangzhouwan-bridge -f
 
-# 仅错误级别
+# 仅错误
 journalctl -u hangzhouwan-bridge -p err -f
 
 # 按时间范围
 journalctl -u hangzhouwan-bridge --since "1 hour ago"
 ```
 
-封装：`bridge-ctl logs [-n 200] [-f]`
+`bridge-ctl logs [-n 200] [-f]` 是同样命令的封装。
+
+### 关键日志模式
+
+| 模式 | 含义 |
+|---|---|
+| `daemon start \| version=0.2.0` | 进程启动 |
+| `service start: source=mqtt` | AIS 消费线程启动 |
+| `subscribed upAIS/#` | MQTT 订阅成功 |
+| `crossing \| bridge=north direction=upstream mmsi=...` | 捕获到一次过桥 |
+| `stats \| events=N today=M by_bridge=...` | 周期统计（每 30s 一行） |
+| `MQTT connect error: ...` | broker 不可达，自动重试 |
+| `MQTT connect failed reason_code=5` | 凭证错误 |
+| `alerts write failed (disk full?)` | 磁盘满 |
 
 ## 配置热重载
 
 ```bash
-# 1) 修改 /etc/hangzhouwan/bridge.yaml
+# 1) 改 yaml
 sudo vim /etc/hangzhouwan/bridge.yaml
 
-# 2) 触发 reload (不重连 MQTT)
-bridge-ctl reload
-# 或
-sudo systemctl reload hangzhouwan-bridge.service    # 若 unit 配置了 ExecReload
+# 2) 重启
+sudo systemctl restart hangzhouwan-bridge.service
 ```
 
-注意：当前 `daemon.py` 的 reload 仅标记 `_reload_event` 并在下一轮日志输出，不会重读 yaml。下个版本实现真正热重载；现阶段用 `systemctl restart` 即可。
+> v0.2.0 的 `bridge-ctl reload` 仅标记 `_reload_event`，下一轮日志会提及，但**不**真正重读 yaml。下版本实现。
 
 ## 启动前自检
 
@@ -105,12 +131,7 @@ sudo systemctl reload hangzhouwan-bridge.service    # 若 unit 配置了 ExecRel
 bridge-ctl preflight
 ```
 
-逐项检查：
-1. config 文件存在且可解析
-2. env 变量注入
-3. broker TCP 可达
-4. output_dir 可写
-5. control socket 目录存在 (缺失会在启动时创建)
+逐项检查：config / env / broker TCP / output_dir 写权限 / socket 目录。
 
 ## 数据文件
 
@@ -124,8 +145,8 @@ bridge-ctl preflight
 
 ## 容量预估
 
-- 假设每 30s 一艘船过桥，每天 ~3000 条事件
-- 每条 ~500 字节 → 1.5 MB/天
+- 实测：~3 事件/小时（北桥，南桥流量更稀疏）
+- 每条事件 ~500 字节 → 1.5 MB/天
 - 30 天 → 45 MB
 - alerts 与 events 同等量级
 - journald 上限 50MB (与现有配置一致)
@@ -136,14 +157,50 @@ bridge-ctl preflight
 ```bash
 # 打包昨日数据
 DATE=$(date -u -d "yesterday" +%Y%m%d)
-tar czf /backup/bridge-${DATE}.tar.gz /data/hangzhouwan/bridge/logs/bridge/crossings-${DATE}.jsonl \
-                                       /data/hangzhouwan/bridge/logs/bridge/alerts-${DATE}.jsonl
+tar czf /backup/bridge-${DATE}.tar.gz \
+  /data/hangzhouwan/bridge/logs/bridge/crossings-${DATE}.jsonl \
+  /data/hangzhouwan/bridge/logs/bridge/alerts-${DATE}.jsonl
 
-# 清理 90 天前数据 (慎用)
+# 清理 90 天前 (慎用)
 find /data/hangzhouwan/bridge/logs/bridge/ -name "*.jsonl" -mtime +90 -delete
 ```
 
-## 服务在 hangzhouwan.target 里的角色
+## 与 hangzhouwan.target 的关系
 
 `hangzhouwan-bridge.service` 声明 `PartOf=hangzhouwan.target` 与 `WantedBy=hangzhouwan.target`。
-`sudo systemctl start hangzhouwan.target` 会拉起本服务；`stop hangzhouwan.target` 会一并停。
+- 已自动 enable 进 `/etc/systemd/system/hangzhouwan.target.wants/`
+- `systemctl start hangzhouwan.target` 拉起本服务
+- `systemctl stop hangzhouwan.target` 一并停
+- 独立 `start/stop` 互不影响
+
+## 与 hzwctl 的关系
+
+`hzwctl` (现有业务侧) 与 `bridge-ctl` 完全独立：
+- 不同单元 / 不同 socket / 不同数据目录
+- `hzwctl` 不知道 `bridge-ctl` 存在
+- `bridge-ctl` 也不知道 `hzwctl` 存在
+- 后续可统一 CLI，但当前解耦
+
+## 凭证切换
+
+真实凭证在 `/etc/hangzhouwan/bridge.env`：
+
+```bash
+sudo vim /etc/hangzhouwan/bridge.env
+# 改 BRIDGE_MQTT_USERNAME / BRIDGE_MQTT_PASSWORD
+sudo systemctl restart hangzhouwan-bridge.service
+```
+
+不需改 yaml，env 优先级最高。
+
+## 升级代码
+
+```bash
+cd /opt/hangzhouwan-bridge/releases
+sudo -u hangzhouwan-business git clone https://github.com/lr12338/hangzhouwan-bridge.git v0.3.0
+sudo -u hangzhouwan-business /opt/hangzhouwan-bridge/releases/v0.3.0/venv/bin/pip install -r v0.3.0/requirements.lock
+sudo systemctl stop hangzhouwan-bridge.service
+sudo ln -sfn /opt/hangzhouwan-bridge/releases/v0.3.0 /opt/hangzhouwan-bridge/current
+sudo systemctl start hangzhouwan-bridge.service
+bridge-ctl version  # 确认升级
+```
