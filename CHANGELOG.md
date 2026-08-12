@@ -2,6 +2,39 @@
 
 📦 项目: <https://github.com/lr12338/hangzhouwan-bridge>
 
+## [Unreleased] - 趋近预警 (ApproachDetector)
+
+为视频抓拍服务提供“船即将过孔”的提前预警，不改 CrossingDetector 行为。
+
+### 新增
+- `bridge_crossing/approach.py` - `ApproachDetector` 趋近预警状态机
+  (`OUTSIDE→TRACKING→APPROACHING→ARMED→CROSSED/EXPIRED`)，每 `(mmsi,bridge)` 独立跟踪，
+  复用 `GateLine` 几何，抗单点 AIS 抖动，一次过桥只 ARM 一次。
+- `bridge_crossing/models.py::ApproachEvent` - 预警事件模型
+  (event_id/mmsi/bridge/direction/trigger_ts/lon/lat/speed/course/distance_to_gate_m/eta_sec)。
+- `bridge_crossing/config.py::ApproachConfig` - north/south 独立参数 (arm_eta_sec /
+  max_distance_m / min_samples / min_forward_displacement_m / max_cross_track_m /
+  session_timeout_sec / cooldown_sec)，YAML `approach:` 段。
+- `scripts/seed_approach_fleet.py` - 逼真回放数据集生成 (含 decoy：掉头/停船/出范围)。
+- `scripts/approach_replay.py` - Approach vs Crossing 提前量回放门禁报告。
+- `tests/fixtures/approach_fleet.jsonl` - 回放数据集。
+- 18 个新单测：approach 14 + replay_source 4 + daemon approach 端到端 1 (含原有 crossing)。
+
+### 升级
+- `bridge_crossing/service.py` 接入 `ApproachDetector` + `on_approach` 回调 (approach.enabled 开关)。
+- `bridge_crossing/daemon.py` 收集 approach 事件 + control `approach` 命令 + health 暴露 approach_total。
+- `bridge_crossing/sources/replay_source.py` 增加纯 `AisRecord` JSONL 解析分支
+  (修复 `seed_demo.py` 产出数据无法回放的历史缺口；AIVDM/detections 路径不变)。
+- `config/bridge.example.yaml` 增加 `approach:` 配置段。
+
+### Replay 验证 (合成数据集 1090 records / 6 过桥)
+- approach_total=6 crossing_total=6 missing_arm=0 false_arm=0
+- lead_time: min=96s P50=120s P95=136s max=136s (north≈arm_eta_sec+带宽延迟, south≈120s+)
+- 真实历史 AIS 数据接入后须复验参数。
+
+### 验证
+- 62 个测试通过 (原 43 + 新增 19)。
+
 ## [0.2.0] - 2026-08-12
 
 首个生产部署版本。在 `bm1684` 上跑通，1h54m 内捕获 6 个真实过桥事件。

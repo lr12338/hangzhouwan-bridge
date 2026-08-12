@@ -54,6 +54,7 @@ bridge_crossing/
 ├── models.py          # AisRecord / CrossingEvent
 ├── trajectory.py      # MmsiState
 ├── detector.py        # CrossingDetector
+├── approach.py        # ApproachDetector (趋近预警 -> 抓拍ARM)
 ├── persistence.py     # CrossingStore + JsonlRollingStore
 ├── decoder.py         # pyais 主路径 + JSON 格式 (hifleet) + 6-bit 后备
 ├── service.py         # BridgeCrossingService (含回调)
