@@ -1,0 +1,64 @@
+# 杭州湾大桥南北通航孔过桥船舶分析 - 完整配置示例
+# 复制到 /etc/hangzhouwan/bridge.yaml 并按需修改
+
+environment: production
+log_level: INFO
+
+# AIS 数据源
+mqtt:
+  host: iot.hifleet.com
+  port: 1883
+  client_id: mqtt_hyw
+  username: mqtt_hyw
+  password: mqtt_hyw
+  topics:
+    - upAIS/#
+  keepalive: 60
+  reconnect_sec: 5
+
+# 门线与防抖参数
+gate:
+  half_width_m: 600.0
+  range_along_axis_m: 1500.0
+  min_crossing_interval_sec: 30
+  min_displacement_m: 20.0
+
+# 事件 JSONL 存储 (按 UTC 日滚动)
+storage:
+  output_dir: /data/hangzhouwan/bridge/logs/bridge
+  filename_template: "crossings-{date}.jsonl"
+  rotation_tz: UTC
+  flush_every: 10
+
+# 告警 JSONL (独立于 supervisor alerts.current.jsonl)
+alerts:
+  enabled: true
+  output_dir: /data/hangzhouwan/bridge/logs/bridge
+  filename_template: "alerts-{date}.jsonl"
+
+# 控制面 (Unix socket RPC)
+control:
+  enabled: true
+  socket_path: /run/hangzhouwan/bridge.sock
+  socket_mode: 0o660
+
+# daemon 调优
+daemon:
+  stats_log_interval_sec: 30
+  event_log_every: 1000
+  reload_on_sigusr1: false
+
+# 桥坐标 (lon, lat)
+bridges:
+  north:
+    down: [121.05417, 30.56808]
+    nav:  [121.04725, 30.56507]
+    up:   [121.03568, 30.55877]
+  south:
+    down: [121.12133, 30.47972]
+    nav:  [121.11212, 30.47307]
+    up:   [121.09817, 30.46418]
+
+# 启动时选择数据源: mqtt | replay | stub
+source_kind: mqtt
+replay_paths: []

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# 虚拟环境
+venv/
+.venv/
+
+# 日志与运行时
+logs/
+*.log
+*.gz
+*.sock
+
+# 临时
+*.tmp
+*.bak
+*.moved.*
+
+# 凭证 (绝不入库)
+.env
+.env.local
+*.env.bak

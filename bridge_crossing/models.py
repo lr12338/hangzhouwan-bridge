@@ -1,0 +1,114 @@
+# -*- coding: utf-8 -*-
+"""数据模型：AIS 记录与过桥事件。"""
+from __future__ import annotations
+
+import time
+import uuid
+from dataclasses import dataclass, field, asdict
+from enum import Enum
+from typing import Tuple
+
+
+class Bridge(str, Enum):
+    NORTH = "north"
+    SOUTH = "south"
+
+
+class Direction(str, Enum):
+    """过桥方向。
+
+    - ``upstream``   上行：船从「下」端跨向「上」端 (桥轴投影从 + → -)
+    - ``downstream`` 下行：船从「上」端跨向「下」端 (桥轴投影从 - → +)
+    """
+    UPSTREAM = "upstream"
+    DOWNSTREAM = "downstream"
+
+
+@dataclass
+class AisRecord:
+    """一条解码后的 AIS 位置报告。"""
+    mmsi: str
+    lon: float
+    lat: float
+    speed: float = 0.0
+    course: float = 0.0
+    heading: int = 511
+    ais_timestamp: int = 0
+    receive_timestamp: int = 0
+    source_topic: str = ""
+    ship_name: str = ""
+    decode_status: str = "ok"
+
+    def __post_init__(self) -> None:
+        self.mmsi = str(self.mmsi)
+        if not self.receive_timestamp:
+            self.receive_timestamp = int(time.time() * 1000)
+        if not self.ais_timestamp:
+            self.ais_timestamp = self.receive_timestamp
+
+    @property
+    def effective_ts_ms(self) -> int:
+        return self.ais_timestamp or self.receive_timestamp
+
+
+@dataclass
+class CrossingEvent:
+    """一次完整的过桥事件。"""
+    event_id: str
+    mmsi: str
+    ship_name: str
+    bridge: str
+    direction: str
+    entry_ts_ms: int
+    exit_ts_ms: int = 0
+    nav_hole_ts_ms: int = 0
+    entry_point: Tuple[float, float] = (0.0, 0.0)
+    nav_hole_point: Tuple[float, float] = (0.0, 0.0)
+    exit_point: Tuple[float, float] = (0.0, 0.0)
+    lon_at_crossing: float = 0.0
+    lat_at_crossing: float = 0.0
+    course_at_crossing: float = 0.0
+    speed_at_crossing: float = 0.0
+    source_topic: str = ""
+    schema_version: int = field(default=1)
+
+    @classmethod
+    def new(
+        cls,
+        mmsi: str,
+        ship_name: str,
+        bridge: str,
+        direction: str,
+        entry_ts_ms: int,
+        nav_hole_ts_ms: int,
+        entry_point: Tuple[float, float],
+        nav_hole_point: Tuple[float, float],
+        lon: float,
+        lat: float,
+        course: float,
+        speed: float,
+        source_topic: str = "",
+    ) -> "CrossingEvent":
+        return cls(
+            event_id=str(uuid.uuid4()),
+            mmsi=str(mmsi),
+            ship_name=ship_name or "",
+            bridge=bridge,
+            direction=direction,
+            entry_ts_ms=int(entry_ts_ms),
+            nav_hole_ts_ms=int(nav_hole_ts_ms),
+            entry_point=(float(entry_point[0]), float(entry_point[1])),
+            nav_hole_point=(float(nav_hole_point[0]), float(nav_hole_point[1])),
+            lon_at_crossing=float(lon),
+            lat_at_crossing=float(lat),
+            course_at_crossing=float(course),
+            speed_at_crossing=float(speed),
+            source_topic=source_topic or "",
+        )
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @property
+    def dedupe_key(self) -> str:
+        return f"{self.mmsi}:{self.nav_hole_ts_ms}:{self.bridge}"

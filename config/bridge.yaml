@@ -1,0 +1,46 @@
+# 杭州湾大桥南北通航孔过桥船舶分析 - 配置示例
+# 复制本文件为 config/bridge.yaml 并按需修改
+
+environment: development
+log_level: INFO
+
+# AIS 数据源
+mqtt:
+  host: iot.hifleet.com
+  port: 1883
+  client_id: hangzhouwan_bridge_bm1684
+  username: hangzhouwan_lurui
+  password: hangzhouwan_lurui
+  topics:
+    - upAIS/#
+  keepalive: 60
+  reconnect_sec: 5
+
+# 门线与防抖参数
+gate:
+  half_width_m: 600.0           # 门线容差带半宽
+  range_along_axis_m: 1500.0    # 沿桥轴合理活动区
+  min_crossing_interval_sec: 30 # 同一 MMSI 两次跨越最小间隔
+  min_displacement_m: 20.0      # 跨越前后最小位移
+
+# 事件存储
+storage:
+  output_dir: logs/bridge
+  filename_template: "crossings-{date}.jsonl"
+  rotation_tz: UTC
+  flush_every: 10
+
+# 桥坐标 (lon, lat)
+bridges:
+  north:
+    down: [121.05417, 30.56808]   # 北下
+    nav:  [121.04725, 30.56507]   # 北通航孔
+    up:   [121.03568, 30.55877]   # 北上
+  south:
+    down: [121.12133, 30.47972]   # 南下
+    nav:  [121.11212, 30.47307]   # 南通航口
+    up:   [121.09817, 30.46418]   # 南上
+
+# 启动时选择数据源: mqtt | replay | stub
+source_kind: mqtt
+replay_paths: []

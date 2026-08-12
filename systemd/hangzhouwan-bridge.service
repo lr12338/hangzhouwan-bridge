@@ -1,0 +1,54 @@
+[Unit]
+Description=Hangzhou Bay Bridge Crossing Detection Service
+Documentation=file:///opt/hangzhouwan-bridge/current/README.md
+After=network-online.target
+Wants=network-online.target
+PartOf=hangzhouwan.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=hangzhouwan-business
+Group=hangzhouwan
+WorkingDirectory=/opt/hangzhouwan-bridge/current
+EnvironmentFile=-/etc/hangzhouwan/bridge.env
+ExecStart=/opt/hangzhouwan-bridge/current/venv/bin/python3 \
+  -m bridge_crossing.daemon \
+  --config /etc/hangzhouwan/bridge.yaml
+Restart=on-failure
+RestartSec=15
+LimitNOFILE=4096
+LimitCORE=0
+KillSignal=SIGTERM
+TimeoutStartSec=30
+TimeoutStopSec=30
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/run/hangzhouwan /data/hangzhouwan/bridge
+RuntimeDirectory=hangzhouwan
+RuntimeDirectoryMode=0750
+TasksMax=64
+MemoryHigh=192M
+MemoryMax=256M
+OOMScoreAdjust=-200
+Environment=PYTHONNOUSERSITE=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+SyslogIdentifier=hangzhouwan-bridge
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=hangzhouwan.target
