@@ -17,6 +17,7 @@ from .persistence import (
 from .sources import AisSource, MqttAisSource, JsonlReplaySource, StubAisSource, build_source
 from .service import BridgeCrossingService
 from .stats import EventStats
+from .capture_trigger import CaptureTriggerClient
 from .control import ControlServer, ControlClient
 from .store_alerts import AlertStore
 
@@ -54,5 +55,6 @@ __all__ = [
     "EventStats",
     "ControlServer",
     "ControlClient",
+    "CaptureTriggerClient",
     "AlertStore",
 ]

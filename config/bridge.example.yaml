@@ -60,6 +60,13 @@ approach:
     max_cross_track_m: 500     # 横向偏离上限
     session_timeout_sec: 180   # ARM 后无过孔则 EXPIRED
     cooldown_sec: 60           # 过孔/超时后冷却
+
+# 抓拍触发 (CaptureTriggerClient -> bridge_capture_app UDS)
+# 默认关闭；bridge_capture_app 部署后开启
+capture:
+  enabled: false
+  socket_path: /run/hangzhouwan/bridge-capture.sock
+  timeout_sec: 3
   south:
     arm_eta_sec: 120
     max_distance_m: 1200

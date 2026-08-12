@@ -69,6 +69,12 @@ DEFAULT_DAEMON = {
     "reload_on_sigusr1": False,
 }
 
+DEFAULT_CAPTURE = {
+    "enabled": False,
+    "socket_path": "/run/hangzhouwan/bridge-capture.sock",
+    "timeout_sec": 3,
+}
+
 DEFAULT_APPROACH = {
     "enabled": True,
     "north": {
@@ -270,6 +276,23 @@ class ApproachConfig:
 
 
 @dataclass
+class CaptureConfig:
+    enabled: bool = False
+    socket_path: str = "/run/hangzhouwan/bridge-capture.sock"
+    timeout_sec: float = 3.0
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "CaptureConfig":
+        merged = dict(DEFAULT_CAPTURE)
+        merged.update(d or {})
+        return cls(
+            enabled=bool(merged.get("enabled", False)),
+            socket_path=merged.get("socket_path", "/run/hangzhouwan/bridge-capture.sock"),
+            timeout_sec=float(merged.get("timeout_sec", 3.0)),
+        )
+
+
+@dataclass
 class BridgeCrossingConfig:
     environment: str = "development"
     log_level: str = "INFO"
@@ -283,6 +306,7 @@ class BridgeCrossingConfig:
     control: ControlConfig = field(default_factory=ControlConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     approach: ApproachConfig = field(default_factory=ApproachConfig)
+    capture: CaptureConfig = field(default_factory=CaptureConfig)
     config_path: Optional[str] = None
     config_source: str = "yaml"  # "yaml" | "env"
 
@@ -306,6 +330,7 @@ class BridgeCrossingConfig:
             control=ControlConfig.from_dict(d.get("control", {})),
             daemon=DaemonConfig.from_dict(d.get("daemon", {})),
             approach=ApproachConfig.from_dict(d.get("approach", {})),
+            capture=CaptureConfig.from_dict(d.get("capture", {})),
             config_path=path,
         )
 
@@ -340,6 +365,8 @@ class BridgeCrossingConfig:
         if env.get("BRIDGE_SOURCE_KIND"): self.source_kind = env["BRIDGE_SOURCE_KIND"]
         if env.get("BRIDGE_OUTPUT_DIR"): self.storage.output_dir = env["BRIDGE_OUTPUT_DIR"]
         if env.get("BRIDGE_CONTROL_SOCKET"): self.control.socket_path = env["BRIDGE_CONTROL_SOCKET"]
+        if env.get("BRIDGE_CAPTURE_SOCKET"): self.capture.socket_path = env["BRIDGE_CAPTURE_SOCKET"]
+        if env.get("BRIDGE_CAPTURE_DISABLED", "").lower() in ("1", "true", "yes"): self.capture.enabled = False
         if env.get("BRIDGE_CONTROL_DISABLED", "").lower() in ("1", "true", "yes"):
             self.control.enabled = False
         if env.get("BRIDGE_ALERTS_DISABLED", "").lower() in ("1", "true", "yes"):

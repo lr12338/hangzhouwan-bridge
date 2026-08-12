@@ -26,6 +26,7 @@ from .models import ApproachEvent
 from .config import BridgeCrossingConfig
 from .control import ControlServer
 from .approach import ApproachDetector
+from .capture_trigger import CaptureTriggerClient
 from .detector import CrossingDetector
 from .models import ApproachEvent
 from .persistence import CrossingStore, JsonlRollingStore
@@ -58,6 +59,7 @@ class DaemonContext:
         self._disk_full = False
         self._approach_total = 0
         self._approach_recent: deque = deque(maxlen=50)
+        self.capture_trigger: Optional[CaptureTriggerClient] = None
 
     # ---- 生命周期 ----
     def install_signal_handlers(self) -> None:
@@ -126,6 +128,15 @@ class DaemonContext:
             on_source_status=self._on_source_status,
             on_approach=self._on_approach,
         )
+        # 抓拍触发客户端（capture app 不可用时仅 warning，不影响 AIS 检测）
+        if self.config.capture.enabled:
+            self.capture_trigger = CaptureTriggerClient(
+                socket_path=self.config.capture.socket_path,
+                enabled=True,
+                timeout=self.config.capture.timeout_sec,
+            )
+            _LOG.info("capture trigger enabled -> %s", self.config.capture.socket_path)
+
         # 周期统计日志
         self._stats_thread = threading.Thread(
             target=self._stats_loop, name="bridge-stats-loop", daemon=True
@@ -162,6 +173,11 @@ class DaemonContext:
     # ---- 事件回调 ----
     def _on_event(self, event) -> None:
         self.stats.record_event(event)
+        if self.capture_trigger is not None:
+            try:
+                self.capture_trigger.confirm_crossing(event.mmsi, event.bridge)
+            except Exception:
+                pass
         # 每 N 条日志一行采样
         if self.config.daemon.event_log_every > 0:
             if self.stats.total() % self.config.daemon.event_log_every == 0:
@@ -186,6 +202,11 @@ class DaemonContext:
             event.bridge, event.direction, event.mmsi,
             event.distance_to_gate_m, event.eta_sec,
         )
+        if self.capture_trigger is not None:
+            try:
+                self.capture_trigger.on_approach(event)
+            except Exception as e:
+                _LOG.warning("capture trigger on_approach failed: %s", e)
 
     def _on_source_status(self, status: dict) -> None:
         self._mqtt_connected = bool(status.get("connected"))
@@ -212,6 +233,7 @@ class DaemonContext:
                 "events_total": self.stats.total(),
                 "approach_total": self._approach_total,
                 "approach_enabled": self.config.approach.enabled,
+                "capture": self.capture_trigger.stats() if self.capture_trigger else {"enabled": False},
                 "detector_states": self.service.detector.state_count() if self.service else 0,
                 "config_source": self.config.config_source,
                 "control_socket": self.config.control.socket_path if self.config.control.enabled else None,
@@ -256,6 +278,12 @@ class DaemonContext:
             return {"total": self._approach_total, "recent": items, "count": len(items)}
 
         c.set_handler("approach", approach)
+        def capture(req: dict) -> dict:
+            if self.capture_trigger is not None:
+                return self.capture_trigger.stats()
+            return {"enabled": False}
+
+        c.set_handler("capture", capture)
         c.set_handler("reload", reload)
 
     def _health_status(self) -> str:

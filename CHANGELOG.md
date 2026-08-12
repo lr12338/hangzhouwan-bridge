@@ -27,13 +27,22 @@
   (修复 `seed_demo.py` 产出数据无法回放的历史缺口；AIVDM/detections 路径不变)。
 - `config/bridge.example.yaml` 增加 `approach:` 配置段。
 
+### 抓拍触发 (P4: bridge -> bridge_capture_app UDS)
+- `bridge_crossing/capture_trigger.py` - `CaptureTriggerClient`：将 ApproachEvent 转 arm 命令经 UDS 发给 bridge_capture_app。
+  - **非阻塞**：arm 立即返回 accepted/QUEUED，不等抓拍完成。
+  - **容错**：capture app 不可用时仅 warning，AIS 过桥检测继续运行。
+  - 同 (mmsi,bridge) 一次过桥只 arm 一次；CrossingEvent 确认后清除去重。
+- `bridge_crossing/config.py::CaptureConfig` + YAML `capture:` 段（默认关闭）。
+- daemon `_on_approach` 转发 arm；`_on_event` 确认 crossing；control `capture` 命令 + health 暴露。
+- 6 个新单测（mock UDS server：arm/去重/crossing清除/容错/disabled/health）。
+
 ### Replay 验证 (合成数据集 1090 records / 6 过桥)
 - approach_total=6 crossing_total=6 missing_arm=0 false_arm=0
 - lead_time: min=96s P50=120s P95=136s max=136s (north≈arm_eta_sec+带宽延迟, south≈120s+)
 - 真实历史 AIS 数据接入后须复验参数。
 
 ### 验证
-- 62 个测试通过 (原 43 + 新增 19)。
+- 68 个测试通过 (原 43 + 新增 25: approach 14 + replay_source 4 + daemon 1 + capture_trigger 6)。
 
 ## [0.2.0] - 2026-08-12
 
