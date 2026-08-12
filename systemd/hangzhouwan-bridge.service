@@ -38,8 +38,13 @@ LockPersonality=true
 CapabilityBoundingSet=
 AmbientCapabilities=
 ReadWritePaths=/run/hangzhouwan /data/hangzhouwan/bridge
-RuntimeDirectory=hangzhouwan
-RuntimeDirectoryMode=0750
+# /run/hangzhouwan is a SHARED runtime dir managed by /etc/tmpfiles.d/hangzhouwan.conf
+# (root:hangzhouwan 0770). Do NOT claim it as RuntimeDirectory here: systemd would
+# recreate it as hangzhouwan-business:hangzhouwan 0750 on every bridge start, and the
+# video service (group hangzhouwan) would lose write access to create video-health.sock,
+# breaking the A/B video pipeline. Keep this dir under tmpfiles.d authority only.
+# RuntimeDirectory=hangzhouwan        -- removed 2026-08-12 (incident fix, prevent regression)
+# RuntimeDirectoryMode=0750           -- removed 2026-08-12 (incident fix, prevent regression)
 TasksMax=64
 MemoryHigh=192M
 MemoryMax=256M
