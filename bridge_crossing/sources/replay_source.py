@@ -119,4 +119,21 @@ class JsonlReplaySource(AisSource):
                 decode_status="ok",
             )
 
+        # 3) 纯 AisRecord 形式：{mmsi, lon, lat, speed, course, ais_timestamp, ...}
+        #    （seed_demo.py 产出格式；使 scripts/replay.py 可直接回放该数据）
+        if obj.get("mmsi") is not None and obj.get("lon") is not None and obj.get("lat") is not None:
+            return AisRecord(
+                mmsi=str(obj["mmsi"]),
+                lon=float(obj["lon"]),
+                lat=float(obj["lat"]),
+                speed=float(obj.get("speed", 0.0) or 0.0),
+                course=float(obj.get("course", 0.0) or 0.0),
+                heading=int(obj.get("heading", 511) or 511),
+                ais_timestamp=int(obj.get("ais_timestamp", 0) or obj.get("timestamp_ms", 0) or 0),
+                receive_timestamp=int(obj.get("receive_timestamp", 0) or obj.get("timestamp_ms", 0) or 0),
+                source_topic=obj.get("source_topic", f"replay:{os.path.basename(path)}"),
+                ship_name=obj.get("ship_name", ""),
+                decode_status="ok",
+            )
+
         return None
