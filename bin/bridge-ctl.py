@@ -247,6 +247,31 @@ def cmd_approach(args):
         return 1
 
 
+def cmd_capture(args):
+    """抓拍触发子系统状态（capture trigger client -> bridge_capture_app UDS）。"""
+    if not os.path.exists(DEFAULT_SOCKET):
+        print("control socket not found", file=sys.stderr); return 1
+    try:
+        cli = ControlClient(DEFAULT_SOCKET, timeout=5.0)
+        r = cli.call("capture")
+        if args.json:
+            print(json.dumps(r, ensure_ascii=False, indent=2))
+            return 0
+        print(f"enabled            = {r.get('enabled', False)}")
+        print(f"socket_path        = {r.get('socket_path', '?')}")
+        print(f"socket_available   = {r.get('socket_available', '?')}")
+        print(f"worker_alive       = {r.get('worker_alive', '?')}")
+        print(f"armed_total(成功)  = {r.get('armed_total', 0)}")
+        print(f"failed_total(失败) = {r.get('failed_total', 0)}")
+        print(f"dropped_total(丢弃)= {r.get('dropped_total', 0)}")
+        print(f"pending_keys       = {r.get('pending_keys', 0)}")
+        print(f"queue              = {r.get('queue_used', 0)}/{r.get('queue_size', 0)}")
+        return 0
+    except Exception as e:
+        print(f"capture query failed: {e}", file=sys.stderr)
+        return 1
+
+
 def cmd_inspect(args):
     if not args.mmsi:
         print("usage: bridge-ctl inspect MMSI", file=sys.stderr); return 1
@@ -370,9 +395,12 @@ def parse_args(argv=None):
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_events)
     s = sub.add_parser("approach", help="list recent approach (capture ARM) events")
-    s.add_argument("--n", type=int, default=20)
+    s.add_argument("-n", "--n", dest="n", type=int, default=20)
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_approach)
+    s = sub.add_parser("capture", help="capture trigger subsystem status")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_capture)
     s = sub.add_parser("inspect", help="inspect MMSI history")
     s.add_argument("mmsi", help="MMSI to inspect")
     s.add_argument("--json", action="store_true")
