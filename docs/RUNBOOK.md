@@ -8,6 +8,56 @@
 🩺 Socket: `/run/hangzhouwan/bridge.sock`
 📂 数据: `/data/hangzhouwan/bridge/logs/bridge/`
 
+## 一屏速查 (One-Screen Quick Reference)
+
+```bash
+# Bridge 服务
+systemctl status hangzhouwan-bridge
+
+# 健康
+bridge-ctl health
+bridge-ctl status
+
+# AIS 统计
+bridge-ctl stats
+
+# 最近穿桥
+bridge-ctl events -n 20
+
+# 最近 Approach (趋近预警/抓拍 ARM)
+bridge-ctl approach -n 20
+
+# Capture trigger 状态 (抓拍触发子系统)
+bridge-ctl capture
+
+# Bridge 日志
+journalctl -u hangzhouwan-bridge -n 200
+
+# Capture 日志
+journalctl -u hangzhouwan-bridge-capture -n 100
+
+# Socket (必须 root:hangzhouwan 0770，含 4 个 sock)
+ls -la /run/hangzhouwan/
+
+# Capture 图片
+find /data/hangzhouwan/bridge/captures/ready \
+  -maxdepth 1 -type f -name '*.jpg' -ls
+
+# 磁盘
+df -h / /data
+```
+
+## 生产健康分级
+
+- `HEALTHY` — service active + MQTT connected + records_seen 持续增长 + bridge.sock 正常 +
+  CrossingDetector 正常 + capture trigger 配置与 socket 匹配，无持续异常。
+- `DEGRADED` — MQTT 暂时断连但服务仍活；或 capture socket 不可用但 AIS/Crossing 正常；
+  或磁盘接近阈值。**capture 服务故障只体现为 capture 子系统 DEGRADED，不得使整个 Bridge 变 FAILED。**
+- `FAILED` — daemon 退出 / MQTT 长期无数据 / control socket 不可访问 / 事件目录不可写。
+
+> 不得因为 0 Approach / 0 Crossing 判系统故障；判断依据是 AIS 是否持续进入、状态机是否正常跟踪、
+> 真实船是否满足门限。
+
 ## 服务控制
 
 ```bash

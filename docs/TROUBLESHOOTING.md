@@ -154,3 +154,48 @@ sudo bridge-ctl logs -f
 | `int() '0o660'` | YAML 八进制为字符串 | 已在 v0.2.0+ 修复 |
 | `bridge-ctl: No such file` | sh 包装器路径错 | 见 [DEPLOY.md §13](DEPLOY.md#13-常见部署期错误速查) |
 | `Unit hangzhouwan-bridge.service not found` | 单元没装 | `sudo cp systemd/*.service /etc/systemd/system/` |
+
+## 14. /run/hangzhouwan 权限被改 / video-health.sock 创建失败 (历史事故)
+
+现象：video 服务报无法创建 `video-health.sock`，`ls -la /run/hangzhouwan` 显示
+`hangzhouwan-business:hangzhouwan 0750` 而非 `root:hangzhouwan 0770`。
+
+根因：`hangzhouwan-bridge.service` 曾声明 `RuntimeDirectory=hangzhouwan` +
+`RuntimeDirectoryMode=0750`，systemd 在 bridge 每次启动时把共享目录重建为
+bridge 用户所有 0750，video (group hangzhouwan) 失去写权限。
+
+修复：bridge.service **不得**声明 RuntimeDirectory；共享目录由
+`/etc/tmpfiles.d/hangzhouwan.conf` (root:hangzhouwan 0770) 统一管理。
+回归测试 `tests/test_systemd_unit.py` 防止重新加回。
+
+```bash
+stat -c '%U:%G %a %n' /run/hangzhouwan   # 必须 root:hangzhouwan 770
+# 修复 tmpfiles
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/hangzhouwan.conf
+```
+
+## 15. capture 触发子系统故障不得拖垮 AIS
+
+设计不变式：capture app 不可达时，AIS / Crossing / MQTT 必须继续运行，
+仅 capture 子系统计数 `failed_total`。
+
+- `CaptureTriggerClient.on_approach` 异步入队 (有界队列 + 单 worker)，绝不阻塞 AIS 主循环。
+- 队列满 -> 丢弃并计 `dropped_total`。
+- 验证：`bridge-ctl capture` 看 `failed_total` / `dropped_total`；
+  `bridge-ctl health` 的 `status` 仍为 HEALTHY (capture 故障不降级整体状态)。
+- 故障注入测试：`sudo systemctl stop hangzhouwan-bridge-capture.service` 后
+  bridge 应保持 active + MQTT connected + records_seen 继续增长。
+
+## 16. CAPTURE_TIMESTAMP_BLOCKER (capture app 文件名 1970)
+
+现象：`/data/hangzhouwan/bridge/captures/ready/` 下的 JPEG 文件名含
+`19700124...` 之类 1970 epoch 时间戳 (如 `north_413338340_19700124015244_*.jpg`)，
+但文件系统 mtime 正常。
+
+根因：外部 `bridge_capture_app` (C++) 内部时间戳计算错误，**非本仓库问题**。
+本仓库不跨仓库修改 capture 源码。
+
+处理：
+- 记录为 BLOCKER，提供证据 (文件名 + mtime 对比)。
+- 以文件系统 mtime (`stat -c %y`) 作为真实抓拍时刻，关联 Approach trigger_ts 与 Crossing nav_hole_ts。
+- 时间线断言：Approach trigger_ts < Capture mtime < Crossing nav_hole_ts (符合当前策略)。

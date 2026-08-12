@@ -9,7 +9,8 @@
 - Python 3.8+ (与现有 venv 一致)
 - 用户 `hangzhouwan-business` (uid 997) 与组 `hangzhouwan` (gid 998) 已存在
 - 写权限目录 `/data/hangzhouwan/bridge`
-- `/run/hangzhouwan` 可写 (systemd `RuntimeDirectory=hangzhouwan` 自动创建)
+- `/run/hangzhouwan` 可写 (由 `/etc/tmpfiles.d/hangzhouwan.conf` 统一管理 root:hangzhouwan 0770；
+  **不可** 在 bridge.service 里声明 RuntimeDirectory=hangzhouwan，否则会夺走 video 服务的 socket 写权限)
 - 与 `hangzhouwan-business.service` 共用 broker 凭证
 
 ## 1. 安装路径
@@ -126,6 +127,32 @@ sudo -u hangzhouwan-business /opt/hangzhouwan-bridge/current/venv/bin/python3 -m
 ```
 
 > 注意：`--timeout 120` 在网络差时有用。
+
+## 6.5 不可变发布工作流 (推荐，替代手工 cp)
+
+v0.3.0 起提供 `tools/release/` 脚本，终止"直接 cp 源码到 releases/"的部署方式。
+
+```bash
+cd /data/hangzhouwan-bridge
+# 构建 (含 VERSION/manifest.json/sha256sum.txt/venv，chmod a-w 不可变)
+sudo tools/release/build_release.sh 0.3.0
+# 校验 (sha256 自洽 + manifest + venv 冒烟)
+sudo tools/release/verify_release.sh /opt/hangzhouwan-bridge/releases/0.3.0-<commit>
+# 安装 systemd 单元 (备份现有 + daemon-reload，不切 current)
+sudo tools/release/install_release.sh /opt/hangzhouwan-bridge/releases/0.3.0-<commit>
+# 原子切换 current，保留 previous
+sudo tools/release/activate_release.sh /opt/hangzhouwan-bridge/releases/0.3.0-<commit>
+# 仅重启 bridge
+sudo systemctl restart hangzhouwan-bridge.service
+bridge-ctl health
+```
+
+- 回滚：`sudo tools/release/activate_release.sh /opt/hangzhouwan-bridge/previous`
+- release 目录不可变 (a-w)；修改代码须重新 build 新版本，不得就地改 release。
+- ensurepip 缺失时 build 自动回退克隆 current venv 并按 requirements.lock 同步。
+
+部署顺序：source -> tests -> build -> verify -> install -> activate -> restart bridge only -> health。
+**禁止** `systemctl restart hangzhouwan.target` (会重启 video/business)。
 
 ## 7. 启动
 

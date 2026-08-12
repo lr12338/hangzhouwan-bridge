@@ -2,6 +2,40 @@
 
 📦 项目: <https://github.com/lr12338/hangzhouwan-bridge>
 
+## [0.3.0] - 2026-08-12 - 生产硬化 (P0/P4/P5/P11)
+
+### P0 systemd 共享运行目录回归修复
+- `systemd/hangzhouwan-bridge.service` 移除 `RuntimeDirectory=hangzhouwan` /
+  `RuntimeDirectoryMode=0750`：`/run/hangzhouwan` 是 business+video 共享目录，
+  由 `/etc/tmpfiles.d/hangzhouwan.conf` 统一管理 (root:hangzhouwan 0770)。
+  重新声明 RuntimeDirectory 会将其改回 hangzhouwan-business:hangzhouwan 0750，
+  导致 video 服务无法创建 video-health.sock，破坏 A/B 视频。修复以注释保留说明。
+- 新增 `tests/test_systemd_unit.py` 防止 RuntimeDirectory 被加回。
+
+### P4 配置与可观测性
+- `config/bridge.example.yaml` 修正 south 趋近参数误缩进到 `capture:` 下的历史 bug
+  (south 现正确落入 `approach:`；capture 段仅 enabled/socket_path/timeout_sec)。
+- `config.py` `ApproachConfig` 默认工厂改用 `DEFAULT_APPROACH`，无配置文件时 south 仍保留独立参数。
+- `bin/bridge-ctl.py` 新增 `bridge-ctl capture` 子命令 (封装 capture RPC)；
+  `bridge-ctl approach` 增加 `-n` 短选项 (RUNBOOK 对齐)。
+- daemon `health` 暴露 `capture_socket_available` / `capture_trigger_success` / `capture_trigger_failed`。
+
+### P5 抓拍触发与 AIS 摄取隔离
+- `capture_trigger.py` 重构为异步：`on_approach` 仅去重 + 有界队列入队即返回，
+  UDS connect/send/recv 由独立 worker 线程完成。队列满丢弃并计数，绝不阻塞 AIS 主循环。
+- 去重键增加陈旧过期 (默认 600s)，避免会话 EXPIRED 后去重键永久占用阻塞重新 ARM。
+- daemon `cleanup` 停止 worker；新增 `drain()` 用于测试/优雅停机。
+- 新增测试：非阻塞、队列满丢弃、陈旧去重过期 (capture 单测 6->9)。
+
+### P11 不可变发布工作流
+- `tools/release/{build,verify,install,activate}_release.sh`：构建含 VERSION/manifest.json/
+  sha256sum.txt/venv 的不可变 release (chmod a-w)，SHA256 自洽校验，current 原子切换，
+  保留 previous 可回滚。终止历史上"直接 cp 源码到 releases/"的部署方式。
+
+### 测试
+- pytest 68 -> 80 passed (新增 config 6 + systemd 3 + capture 3)。
+- replay 门禁 (G6/G7) 维持 PASS。
+
 ## [Unreleased] - 趋近预警 (ApproachDetector)
 
 为视频抓拍服务提供“船即将过孔”的提前预警，不改 CrossingDetector 行为。
