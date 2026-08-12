@@ -94,3 +94,14 @@
 - 离线回放 (`scripts/replay.py`)
 - 合成轨迹 demo (`scripts/seed_demo.py`)
 - 30 个单测 + 集成测试
+
+## [Unreleased] - 2026-08-12 board 事故 + bridge 抓拍集成
+
+### 修复
+- `bridge_crossing/stats.py::snapshot()` - 增加 `events_today` 字段；之前
+  `_stats_loop` 读 `snap["events_today"]` 触发 `KeyError`，每 30s 一条
+  `WARNING | stats loop error: 'events_today'`。68/68 bridge pytest 通过。
+
+### 验证
+- 现场：`hangzhouwan-bridge.service` HEALTHY，MQTT connected，
+  `bridge-ctl health` 正确显示 `events_today = 0`。
