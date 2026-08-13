@@ -2,7 +2,12 @@
 # bridge-ctl: 杭州湾大桥过桥检测服务 运维 CLI
 # 仿 hzwctl 风格：start/stop/restart/status/health/stats/events/logs/inspect/preflight/version
 set -eu
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# 解析软链：通过 /usr/local/bin/bridge-ctl 调用时 $0 指向软链，需取真实路径
+SELF="$0"
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f "$SELF" 2>/dev/null || echo "$SELF")"
+fi
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 VENV_PY="${PROJECT_DIR}/venv/bin/python3"
 if [ ! -x "$VENV_PY" ]; then
