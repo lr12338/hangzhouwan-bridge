@@ -360,3 +360,43 @@ def test_replay_lead_time():
         lead = (c.nav_hole_ts_ms - a.trigger_ts_ms) / 1000.0
         # lead ≈ arm_eta_sec + CrossingDetector 沿轴 50m 带宽过孔延迟（~speed 相关）
         assert target - 20 < lead < target + 25, f"lead {lead} out of range for {c.mmsi} (target {target})"
+
+
+# ---- 0.4.0 新增：approach detector 透传 ship_type 到 ApproachEvent ----
+
+def test_approach_event_carries_ship_type():
+    """ApproachEvent 必须携带 ship_type（0=未知/缺 Type 5；非 0=来自 AIS 报）。"""
+    from bridge_crossing.models import ApproachEvent, AisRecord
+    # 模拟：tug 通过 north
+    north = _gates()[0]
+    recs = _approach_recs(north, "413999999", direction="upstream", speed_knots=10.0, n=80)
+    # 在每个 rec 上注入 ship_type
+    for r in recs:
+        r.ship_type = 52  # tug
+    params = {"north": _params(arm_eta_sec=90)}
+    adet = ApproachDetector(gates=[north], params=params)
+    armed = None
+    for r in recs:
+        ev = adet.on_record(r)
+        if ev:
+            armed = ev
+            break
+    assert armed is not None
+    assert int(armed.ship_type) == 52, f"expected ship_type=52, got {armed.ship_type}"
+
+
+def test_approach_event_ship_type_zero_when_no_type5():
+    """缺 Type 5 时：AisRecord.ship_type=0 → ApproachEvent.ship_type=0。"""
+    north = _gates()[0]
+    recs = _approach_recs(north, "413999998", direction="upstream", speed_knots=10.0, n=80)
+    # 不设置 ship_type（保持默认 0）
+    params = {"north": _params(arm_eta_sec=90)}
+    adet = ApproachDetector(gates=[north], params=params)
+    armed = None
+    for r in recs:
+        ev = adet.on_record(r)
+        if ev:
+            armed = ev
+            break
+    assert armed is not None
+    assert int(armed.ship_type) == 0

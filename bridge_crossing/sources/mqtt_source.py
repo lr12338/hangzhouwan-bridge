@@ -65,6 +65,7 @@ def _on_message(client, userdata, msg):
         source_topic=msg.topic or "",
         ship_name=data.get("ship_name", ""),
         decode_status="ok",
+        ship_type=int(data.get("ship_type", 0) or 0),
     )
     try:
         userdata["queue"].put_nowait(rec)

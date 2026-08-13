@@ -94,6 +94,7 @@ class JsonlReplaySource(AisSource):
                 source_topic=obj.get("topic", f"replay:{os.path.basename(path)}"),
                 ship_name=data.get("ship_name", ""),
                 decode_status="ok",
+                ship_type=int(data.get("ship_type", 0) or 0),
             )
 
         # 2) 业务事件形式：取首个 detection
@@ -117,6 +118,7 @@ class JsonlReplaySource(AisSource):
                 source_topic=f"replay:{os.path.basename(path)}",
                 ship_name=d.get("ship_name", ""),
                 decode_status="ok",
+                ship_type=int(d.get("ship_type", 0) or 0),
             )
 
         # 3) 纯 AisRecord 形式：{mmsi, lon, lat, speed, course, ais_timestamp, ...}
@@ -134,6 +136,7 @@ class JsonlReplaySource(AisSource):
                 source_topic=obj.get("source_topic", f"replay:{os.path.basename(path)}"),
                 ship_name=obj.get("ship_name", ""),
                 decode_status="ok",
+                ship_type=int(obj.get("ship_type", 0) or 0),
             )
 
         return None

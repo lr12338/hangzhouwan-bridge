@@ -38,6 +38,7 @@ class AisRecord:
     source_topic: str = ""
     ship_name: str = ""
     decode_status: str = "ok"
+    ship_type: int = 0  # 0=未知/未上报；50-54=拖轮白名单
 
     def __post_init__(self) -> None:
         self.mmsi = str(self.mmsi)
@@ -71,6 +72,7 @@ class CrossingEvent:
     speed_at_crossing: float = 0.0
     source_topic: str = ""
     schema_version: int = field(default=1)
+    ship_type: int = 0
 
     @classmethod
     def new(
@@ -88,6 +90,7 @@ class CrossingEvent:
         course: float,
         speed: float,
         source_topic: str = "",
+        ship_type: int = 0,
     ) -> "CrossingEvent":
         return cls(
             event_id=str(uuid.uuid4()),
@@ -104,6 +107,7 @@ class CrossingEvent:
             course_at_crossing=float(course),
             speed_at_crossing=float(speed),
             source_topic=source_topic or "",
+            ship_type=int(ship_type),
         )
 
     def to_dict(self) -> dict:
@@ -131,6 +135,7 @@ class ApproachEvent:
     eta_sec: float
     state: str = "ARMED"
     schema_version: int = field(default=1)
+    ship_type: int = 0  # 0=未知/缺 Type 5；50-54=拖轮白名单
 
     @classmethod
     def new(
@@ -147,6 +152,7 @@ class ApproachEvent:
         distance_to_gate_m: float,
         eta_sec: float,
         state: str = "ARMED",
+        ship_type: int = 0,
     ) -> "ApproachEvent":
         return cls(
             event_id=str(uuid.uuid4()),
@@ -162,6 +168,7 @@ class ApproachEvent:
             distance_to_gate_m=float(distance_to_gate_m),
             eta_sec=float(eta_sec),
             state=state,
+            ship_type=int(ship_type),
         )
 
     def to_dict(self) -> dict:

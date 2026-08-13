@@ -12,6 +12,14 @@
 - 同一 ``(mmsi, bridge)`` 一次过桥只 arm 一次（由 ApproachDetector 保证；
   本客户端额外做已发去重，防重复 ARM；过孔确认或会话过期后释放去重）。
 - 不引入 Celery/Redis/DB：单 worker + ``queue.Queue`` 即可。
+
+按 AIS 船型优先级 ARM（0.4.0）：
+- ARM payload 新增 ``ship_type`` 字段；抓拍端写入 JPEG 文件名供审计。
+- 维护 **per-bridge pending queue**：当某 bridge 的抓拍会话进行中时，
+  后续 ARM 入队等待；非拖轮（ship_type ∉ [50,54]）优先，拖轮延后。
+- session timeout（默认 180s）后强制释放 bridge busy，由 reaper 拉起下一条。
+- "非拖轮不抢占进行中的拖轮 session" 自然得到：单 worker 串行处理，
+  进行中的 session 不会被新 ARM 中断。
 """
 from __future__ import annotations
 
@@ -24,7 +32,7 @@ import struct
 import threading
 import time
 import uuid
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 _LOG = logging.getLogger("bridge_crossing.capture_trigger")
 
@@ -36,6 +44,12 @@ _DEFAULT_QUEUE_SIZE = 32
 # 去重键过期阈值：超过一次完整趋近会话(session_timeout)+cooldown 后视为陈旧，
 # 允许同一 (mmsi,bridge) 重新 arm。默认 600s > 任何 session_timeout(<=240)+cooldown(<=60)。
 _DEFAULT_STALE_SEC = 600.0
+# 拖轮白名单（AIS Type 5 ship_type）：pilot/SAR/tug/port tender/law enforcement
+_TUG_SHIP_TYPES = frozenset({50, 51, 52, 53, 54})
+
+
+def _is_tug(ship_type: int) -> bool:
+    return int(ship_type or 0) in _TUG_SHIP_TYPES
 
 
 def _encode(obj: dict) -> bytes:
@@ -84,11 +98,26 @@ def _send_recv(sock_path: str, req: dict, timeout: float = _DEFAULT_TIMEOUT) -> 
             pass
 
 
+def _sort_pending(pending: List["ApproachEvent"]) -> List["ApproachEvent"]:
+    """排序：非拖轮先（保持入队相对顺序），拖轮后（保持入队相对顺序）。"""
+    if len(pending) <= 1:
+        return pending
+    non_tug = [e for e in pending if not _is_tug(int(getattr(e, "ship_type", 0) or 0))]
+    tug = [e for e in pending if _is_tug(int(getattr(e, "ship_type", 0) or 0))]
+    return non_tug + tug
+
+
 class CaptureTriggerClient:
     """将 ApproachEvent 转为 arm 命令异步发送给 bridge_capture_app。
 
     线程安全：内部用锁保护去重集合与计数器。``on_approach`` 可被 daemon 的
     AIS 主线程直接调用，绝不阻塞等待 UDS 响应。
+
+    per-bridge session 控制（0.4.0 新增）：
+    - ``_busy_until[bridge]`` 记录当前会话的截止时刻（=发送成功时刻 + timeout_sec）。
+    - ``_pending[bridge]`` 是该 bridge 的等待队列（已排序）。
+    - worker 发送 ARM 成功后会注册 busy；``confirm_crossing`` / reaper 检测到期时
+      释放 busy 并尝试从 pending 中取下一条。
     """
 
     def __init__(
@@ -98,17 +127,24 @@ class CaptureTriggerClient:
         timeout: float = _DEFAULT_TIMEOUT,
         queue_size: int = _DEFAULT_QUEUE_SIZE,
         stale_sec: float = _DEFAULT_STALE_SEC,
+        session_timeout_sec: float = 180.0,
     ) -> None:
         self.socket_path = socket_path
         self.enabled = enabled
         self.timeout = timeout
         self._queue_size = max(1, int(queue_size))
         self._stale_sec = float(stale_sec)
+        self._session_timeout_sec = float(session_timeout_sec)
         self._lock = threading.Lock()
         self._armed: Dict[str, float] = {}  # (mmsi,bridge) -> monotonic arm 时刻
+        self._busy_until: Dict[str, float] = {}  # bridge -> monotonic 截止时刻
+        self._busy_session: Dict[str, str] = {}  # bridge -> 当前 session_id
+        self._pending: Dict[str, List["ApproachEvent"]] = {}  # bridge -> list[event]
+        self._pending_keys: Dict[str, set] = {}  # bridge -> {(mmsi, ts_ms)} 排重
         self._armed_total = 0
         self._failed_total = 0
         self._dropped_total = 0
+        self._queued_total = 0
         self._queue: "queue.Queue[Optional[object]]" = queue.Queue(maxsize=self._queue_size)
         self._idle = threading.Event()
         self._idle.set()
@@ -158,6 +194,29 @@ class CaptureTriggerClient:
             if prev is not None and (now - prev) < self._stale_sec:
                 return  # 同一次过桥周期内已 arm，去重
             self._armed[key] = now
+            # 已在 pending 中？（防止同一 (mmsi,bridge) 重复入队）
+            pset = self._pending_keys.setdefault(event.bridge, set())
+            pkey = f"{event.mmsi}:{int(event.trigger_ts_ms)}"
+            if pkey in pset:
+                return
+            # bridge 空闲 + 没有进行中的 ARM -> 走原 worker 队列
+            if not self._is_busy_locked(event.bridge, now):
+                # 通过 worker 队列发送（不立即发送，避免阻塞 AIS 主循环）
+                pass
+            else:
+                # bridge busy -> 进 pending
+                pset.add(pkey)
+                self._pending.setdefault(event.bridge, []).append(event)
+                self._queued_total += 1
+                # 按非拖轮先/拖轮后 排序
+                self._pending[event.bridge] = _sort_pending(self._pending[event.bridge])
+                _LOG.info(
+                    "arm queued (bridge busy) | %s %s mmsi=%s ship_type=%d pending=%d",
+                    event.bridge, getattr(event, "direction", "?"), event.mmsi,
+                    int(getattr(event, "ship_type", 0) or 0),
+                    len(self._pending[event.bridge]),
+                )
+                return
         self._idle.clear()
         try:
             self._queue.put_nowait(event)
@@ -171,24 +230,40 @@ class CaptureTriggerClient:
             )
 
     def confirm_crossing(self, mmsi: str, bridge: str) -> None:
-        """CrossingEvent 到达时清除该 (mmsi,bridge) 的 arm 去重，允许下次过桥重新 arm。"""
+        """CrossingEvent 到达时清除该 (mmsi,bridge) 的 arm 去重，允许下次过桥重新 arm。
+
+        同时尝试释放该 bridge 的 busy 状态并拉起 pending 队列下一条。
+        """
         key = f"{mmsi}:{bridge}"
         with self._lock:
             self._armed.pop(key, None)
+            # 释放 bridge busy（仅当当前 session 的 mmsi 匹配；防止误释放其他船的 session）
+            if self._busy_session.get(bridge) and self._is_match_session_locked(bridge, mmsi):
+                self._release_bridge_locked(bridge)
+        # 释放后尝试拉起下一条
+        self._kick_pending(bridge)
 
     def stats(self) -> dict:
         with self._lock:
             armed_total = self._armed_total
             failed_total = self._failed_total
             dropped_total = self._dropped_total
+            queued_total = self._queued_total
             pending = len(self._armed)
+            busy = dict(self._busy_until)
+            busy_sessions = dict(self._busy_session)
+            pending_by_bridge = {b: len(p) for b, p in self._pending.items()}
         return {
             "enabled": self.enabled,
             "socket_path": self.socket_path,
             "armed_total": armed_total,
             "failed_total": failed_total,
             "dropped_total": dropped_total,
+            "queued_total": queued_total,
             "pending_keys": pending,
+            "busy_until": busy,
+            "busy_session": busy_sessions,
+            "pending_by_bridge": pending_by_bridge,
             "queue_size": self._queue_size,
             "queue_used": self._queue.qsize(),
             "worker_alive": self._worker is not None and self._worker.is_alive(),
@@ -212,6 +287,8 @@ class CaptureTriggerClient:
                 event = self._queue.get(timeout=0.25)
             except queue.Empty:
                 self._idle.set()
+                # 顺便做 reaper：检查 bridge busy 是否到期
+                self._reap_expired()
                 continue
             try:
                 if event is None:
@@ -224,7 +301,33 @@ class CaptureTriggerClient:
         self._idle.set()
 
     def _deliver(self, event) -> None:
-        """实际发送 arm 命令并更新计数（仅 worker 线程调用）。"""
+        """实际发送 arm 命令并更新计数（仅 worker 线程调用）。
+
+        接受 ARM 前先做 bridge busy 检查（main loop 已经过滤过；这里是兜底）：
+        - 若 bridge 已被其他 ARM 占用，把当前事件入 pending 并返回。
+        - 否则发送 ARM，成功后注册 busy_until。
+        """
+        now = time.monotonic()
+        with self._lock:
+            if self._is_busy_locked(event.bridge, now):
+                pset = self._pending_keys.setdefault(event.bridge, set())
+                pkey = f"{event.mmsi}:{int(event.trigger_ts_ms)}"
+                if pkey not in pset:
+                    pset.add(pkey)
+                    self._pending.setdefault(event.bridge, []).append(event)
+                    self._pending[event.bridge] = _sort_pending(self._pending[event.bridge])
+                    self._queued_total += 1
+                    _LOG.info(
+                        "arm queued (worker) | %s mmsi=%s ship_type=%d pending=%d",
+                        event.bridge, event.mmsi,
+                        int(getattr(event, "ship_type", 0) or 0),
+                        len(self._pending[event.bridge]),
+                    )
+                return
+
+        # 抓拍端最长会话时长 = 本地 session_timeout（缺省 180s，与 0.3.1 一致）。
+        # bridge busy 时长由本参数决定（reaper 同源），不再写死 180。
+        arm_timeout = int(self._session_timeout_sec) if self._session_timeout_sec > 0 else 180
         session_id = str(uuid.uuid4())
         req = {
             "cmd": "arm",
@@ -235,7 +338,8 @@ class CaptureTriggerClient:
             "trigger_ts_ms": event.trigger_ts_ms,
             "distance_to_gate_m": event.distance_to_gate_m,
             "eta_sec": event.eta_sec,
-            "timeout_sec": 180,
+            "timeout_sec": arm_timeout,
+            "ship_type": int(getattr(event, "ship_type", 0) or 0),
         }
         try:
             resp = _send_recv(self.socket_path, req, self.timeout)
@@ -256,16 +360,82 @@ class CaptureTriggerClient:
         with self._lock:
             if accepted:
                 self._armed_total += 1
+                # 注册 bridge busy：与 req.timeout_sec 同源
+                self._busy_until[event.bridge] = time.monotonic() + arm_timeout
+                self._busy_session[event.bridge] = f"{event.mmsi}:{event.trigger_ts_ms}"
             else:
                 self._failed_total += 1
         if accepted:
             _LOG.info(
-                "arm accepted | %s %s mmsi=%s session=%s state=%s",
+                "arm accepted | %s %s mmsi=%s ship_type=%d session=%s state=%s",
                 event.bridge, event.direction, event.mmsi,
+                int(getattr(event, "ship_type", 0) or 0),
                 session_id[:8], resp.get("state", "?"),
             )
+            # bridge 被占：等 confirm_crossing / reaper 拉下一条
         else:
             _LOG.info(
                 "arm rejected | %s mmsi=%s reason=%s",
                 event.bridge, event.mmsi, resp.get("reason", "?"),
             )
+            # 拒绝通常意味着桥端阻塞/不健康；bridge busy 不再更新（先前 ARM 还在跑）
+            # 这里不主动拉 pending：等下次 confirm 或 reaper
+
+    # ---- 内部：busy / pending / reaper ----
+    def _is_busy_locked(self, bridge: str, now: float) -> bool:
+        until = self._busy_until.get(bridge)
+        if until is None:
+            return False
+        if now >= until:
+            # 过期 -> 释放
+            self._busy_until.pop(bridge, None)
+            self._busy_session.pop(bridge, None)
+            return False
+        return True
+
+    def _is_match_session_locked(self, bridge: str, mmsi: str) -> bool:
+        s = self._busy_session.get(bridge, "")
+        return s.startswith(f"{mmsi}:")
+
+    def _release_bridge_locked(self, bridge: str) -> None:
+        self._busy_until.pop(bridge, None)
+        self._busy_session.pop(bridge, None)
+
+    def _kick_pending(self, bridge: str) -> None:
+        """尝试从 bridge 的 pending 队列拉一条送入 worker 队列。"""
+        with self._lock:
+            now = time.monotonic()
+            if self._is_busy_locked(bridge, now):
+                return
+            queue_list = self._pending.get(bridge) or []
+            while queue_list:
+                ev = queue_list.pop(0)
+                pset = self._pending_keys.get(bridge)
+                if pset is not None:
+                    pset.discard(f"{ev.mmsi}:{int(ev.trigger_ts_ms)}")
+                # _armed 的去重已经在 on_approach 入队前/入队时检查过；这里只需投递。
+                # 若在 pending 期间又来了一次 on_approach（不同 trigger_ts_ms），会因
+                # pkey 不同进入 pending 等待本次 ARM；新事件自己也会被加入 pending。
+                try:
+                    self._queue.put_nowait(ev)
+                    self._idle.clear()
+                except queue.Full:
+                    self._dropped_total += 1
+                    _LOG.warning("capture trigger queue full; dropping pending arm %s mmsi=%s",
+                                 bridge, ev.mmsi)
+                return
+
+    def _reap_expired(self) -> None:
+        """扫描所有 bridge busy 到期项；到期后释放并尝试拉起 pending。"""
+        expired: List[str] = []
+        with self._lock:
+            now = time.monotonic()
+            for bridge, until in list(self._busy_until.items()):
+                if now >= until:
+                    expired.append(bridge)
+        for bridge in expired:
+            _LOG.info("capture session timeout reaper | bridge=%s (>=%.0fs)",
+                      bridge, self._session_timeout_sec)
+            with self._lock:
+                self._release_bridge_locked(bridge)
+            self._kick_pending(bridge)

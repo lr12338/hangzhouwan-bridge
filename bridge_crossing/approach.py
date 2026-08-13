@@ -161,6 +161,9 @@ class ApproachDetector:
             tr.last_ship_name = rec.ship_name
         if rec.source_topic:
             tr.last_topic = rec.source_topic
+        # ship_type 来自 AisRecord（decoder 已注入缓存值或 0）。
+        # 0=未知/缺 Type 5，按非拖轮放行；50-54=拖轮白名单。
+        tr.last_ship_type = int(getattr(rec, 'ship_type', 0) or 0)
 
         # 重复 AIS：同坐标同时戳 -> 不计入窗口，不改变状态
         if self._is_duplicate(tr, rec, along, perp):
@@ -256,6 +259,7 @@ class ApproachDetector:
             distance_to_gate_m=distance,
             eta_sec=eta,
             state=ApproachState.ARMED.value,
+            ship_type=tr.last_ship_type,
         )
         tr.state = ApproachState.ARMED
         tr.armed_ts_ms = ts

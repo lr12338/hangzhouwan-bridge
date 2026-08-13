@@ -129,6 +129,7 @@ class CrossingDetector:
             course=rec.course,
             speed=rec.speed,
             source_topic=rec.source_topic,
+            ship_type=int(getattr(rec, 'ship_type', 0) or 0),
         )
 
         st.last_crossing_ts_ms = rec.effective_ts_ms
