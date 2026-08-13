@@ -54,3 +54,41 @@
 - [ ] 抓拍端：ctest + 新测试
 - [ ] 抓拍端：build + activate --operational-recovery
 - [ ] 端到端：双船同向模拟
+
+## Cycle 1 (loop 2) - 桥端 0.4.0 部署
+
+- 桥端 commit: feat(bridge) 4c8ac4d (12 files, +890/-57)
+- build_release 0.4.0-4c8ac4d 成功
+- activate 原子切换 current -> 0.4.0-4c8ac4d
+- previous -> 0.3.1-f504291（可回滚）
+- PID 2780091 运行 0.4.0-4c8ac4d
+- 60s smoke: 服务 active / MQTT 收到 1253+ records / capture_trigger worker alive
+- pytest 91/91 pass（38 个 priority/ship_type 相关 + 53 个其他）
+
+## Cycle 2 (loop 3) - 抓拍端 v4-XXX 部署
+
+- capture commit: feat(capture) d5988db (8 files, +123/-18)
+- build_release v4-ship-type-d5988db 成功
+- activate --operational-recovery -> **结果码 10**（接受南侧降级）
+- PID 2782436 (bridge_capture_app) + 2782484 (dual_stream_app) 来自候选 release
+- ctest 21/21 pass（capture_core 5 case / capture_protocol 7 case 含 1 个新 roundtrip）
+- python tests 200/200 pass
+
+## Cycle 3 (loop 4) - E2E priority + capture ARM 验证
+
+- e2e_priority.py: 用 0.4.0-4c8ac4d release 真实代码，验证 4 船 cargo70→cargo80→tug52→pilot50
+  按"非拖轮先"序 ARM 全部通过。
+- test_e2e_arm.py: 真实 UDS 发 ARM 到生产 bridge_capture_app
+  - cargo(70) accepted, status ship_type=70 ✓
+  - tug(52) 在 busy 时被拒（bridge busy，符合 capture 单 session 语义）✓
+  - 旧格式（缺 ship_type）默认 0 ✓
+  - capture 日志打印 "ship_type=XX mmsi=413..." ✓
+- test_capture_core.cpp::test_filename 单元测试覆盖 5 种格式：
+  - 旧格式 t0 / cargo t70 / tug t52 / unknown mmsi t0 / 短 sid
+
+## 已知局限
+
+- Gate 5 真船 JPEG 文件名：未在生产视频中产生（test_video 无可检测目标），
+  但 build_capture_filename(req.bridge, req.mmsi, fc.ts_ms, req.session_id, req.ship_type)
+  已被单测覆盖，且 capture_engine.cpp 443 行的实际调用点已就位。
+  真船来时按代码路径会产出 *t70* / *t52* / *t0* 文件名。
