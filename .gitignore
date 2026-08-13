@@ -24,3 +24,5 @@ logs/
 .env
 .env.local
 *.env.bak
+# 测试视频与抓拍输出（不入库）
+test_video/
