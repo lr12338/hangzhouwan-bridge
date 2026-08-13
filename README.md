@@ -1,13 +1,13 @@
 # 杭州湾大桥南北通航孔过桥船舶分析 (`hangzhouwan-bridge`)
 
-[![version](https://img.shields.io/badge/version-0.2.0-blue)](https://github.com/lr12338/hangzhouwan-bridge)
+[![version](https://img.shields.io/badge/version-0.3.0-blue)](https://github.com/lr12338/hangzhouwan-bridge)
 [![python](https://img.shields.io/badge/python-3.8%2B-green)]()
 
 基于 MQTT AIS 实时位置流，检测穿越杭州湾跨海大桥**北/南通航孔**的船舶，
 按天滚动写入 JSONL 事件 + 告警文件，提供 systemd 长驻 + 独立 `bridge-ctl` 运维 CLI。
 
 📦 **GitHub**: <https://github.com/lr12338/hangzhouwan-bridge>
-📚 **文档**: [docs/](docs/) | 🚀 **快速开始**: [docs/DEPLOY.md](docs/DEPLOY.md) | 🛠 **运维**: [docs/RUNBOOK.md](docs/RUNBOOK.md) | 📊 **统计**: [docs/STATS.md](docs/STATS.md) | 🔧 **故障**: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+📚 **文档导航**: [架构](docs/ARCHITECTURE.md) | [开发指南](docs/DEVELOPMENT.md) | [部署](docs/DEPLOY.md) | [运维手册](docs/RUNBOOK.md) | [故障排查](docs/TROUBLESHOOTING.md) | [统计](docs/STATS.md) | [趋近预警](docs/APPROACH.md) | [MQTT格式](docs/MQTT_FORMATS.md)
 
 ## 实际生产数据
 
@@ -72,10 +72,17 @@ bin/
 └── bridge-ctl.py      # 运维 CLI
 systemd/
 └── hangzhouwan-bridge.service
+tools/release/
+├── build_release.sh
+├── verify_release.sh
+├── install_release.sh
+└── activate_release.sh
 config/
 ├── bridge.example.yaml
 └── bridge.yaml
 docs/
+├── ARCHITECTURE.md       # 架构详解（数据流/模块/线程模型）
+├── DEVELOPMENT.md        # 开发指南（关键文件/测试/修改流程）
 ├── DEPLOY.md
 ├── RUNBOOK.md
 ├── STATS.md

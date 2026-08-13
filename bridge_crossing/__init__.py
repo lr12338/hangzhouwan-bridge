@@ -21,7 +21,7 @@ from .capture_trigger import CaptureTriggerClient
 from .control import ControlServer, ControlClient
 from .store_alerts import AlertStore
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     # 数据模型

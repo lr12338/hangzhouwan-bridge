@@ -1,12 +1,15 @@
 # 日常运维手册 (RUNBOOK)
 
-`hangzhouwan-bridge` 在 `bm1684` 上的运维速查。
+`hangzhouwan-bridge` 在 `bm1684` 上的运维速查与日常检查流程。
 
 📦 项目: <https://github.com/lr12338/hangzhouwan-bridge>
-📍 安装: `/opt/hangzhouwan-bridge/current` (symlink)
-🔧 CLI: `/usr/local/bin/bridge-ctl`
+📍 安装: `/opt/hangzhouwan-bridge/current` (symlink → releases/<version>)
+🔧 CLI: `bridge-ctl` (软链 → `/opt/hangzhouwan-bridge/current/bin/bridge-ctl`)
 🩺 Socket: `/run/hangzhouwan/bridge.sock`
-📂 数据: `/data/hangzhouwan/bridge/logs/bridge/`
+📂 数据: `/data/hangzhouwan/bridge/logs/bridge/` + `/data/hangzhouwan/bridge/captures/`
+📚 架构: [ARCHITECTURE.md](ARCHITECTURE.md) | 部署: [DEPLOY.md](DEPLOY.md) | 故障: [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
+
+---
 
 ## 一屏速查 (One-Screen Quick Reference)
 
@@ -47,16 +50,134 @@ find /data/hangzhouwan/bridge/captures/ready \
 df -h / /data
 ```
 
-## 生产健康分级
+---
 
-- `HEALTHY` — service active + MQTT connected + records_seen 持续增长 + bridge.sock 正常 +
-  CrossingDetector 正常 + capture trigger 配置与 socket 匹配，无持续异常。
-- `DEGRADED` — MQTT 暂时断连但服务仍活；或 capture socket 不可用但 AIS/Crossing 正常；
-  或磁盘接近阈值。**capture 服务故障只体现为 capture 子系统 DEGRADED，不得使整个 Bridge 变 FAILED。**
-- `FAILED` — daemon 退出 / MQTT 长期无数据 / control socket 不可访问 / 事件目录不可写。
+## 日常检查清单 (Daily Checklist)
 
-> 不得因为 0 Approach / 0 Crossing 判系统故障；判断依据是 AIS 是否持续进入、状态机是否正常跟踪、
-> 真实船是否满足门限。
+每天（或交接班时）按以下顺序检查，确认系统健康。
+
+### 1. 服务状态 (30 秒)
+
+```bash
+bridge-ctl status
+```
+
+**验收标准：**
+- `active: active`
+- `enabled: enabled`
+- `health: HEALTHY`
+- `mqtt_connected=True`
+- `records_seen` > 0 且与上次检查相比有增长
+
+### 2. AIS 数据流 (30 秒)
+
+```bash
+bridge-ctl health
+```
+
+确认：
+- `mqtt_connected = True`
+- `records_seen` 持续增长（正常 ~25-40 条/s）
+- `mqtt_dropped = 0`（或极少量）
+- `mqtt_decoded / mqtt_received` 比例 > 70%（解码率）
+
+**快速增长验证：**
+```bash
+bridge-ctl health | grep records_seen; sleep 15; bridge-ctl health | grep records_seen
+```
+两次值必须有明显差异（>300）。
+
+### 3. 穿桥事件 (1 分钟)
+
+```bash
+bridge-ctl events -n 20
+bridge-ctl stats
+```
+
+确认：
+- 有近期事件（视实际通航情况；0 事件不一定是故障）
+- `by_bridge` 中 north/south 分布合理
+- `by_direction` upstream/downstream 正确
+- `top_ships` 无异常高频重复 MMSI
+
+**检查事件 JSONL 文件：**
+```bash
+ls -la /data/hangzhouwan/bridge/logs/bridge/
+wc -l /data/hangzhouwan/bridge/logs/bridge/crossings-$(date -u +%Y%m%d).jsonl
+```
+
+### 4. 趋近预警与抓拍 (1 分钟)
+
+```bash
+bridge-ctl approach -n 20
+bridge-ctl capture
+```
+
+确认：
+- `approach_total` 与 `events` 数量大致对应（每个穿桥应先有一个 approach）
+- capture `armed_total` ≥ approach 数（ARM 成功）
+- `failed_total = 0`（或极少）
+- `dropped_total = 0`（队列未溢出）
+- `worker_alive = True`
+- `socket_available = True`
+
+### 5. 抓拍图片 (1 分钟)
+
+```bash
+find /data/hangzhouwan/bridge/captures/ready -maxdepth 1 -type f -name '*.jpg' \
+  -printf '%TY-%Tm-%Td %TH:%TM  %p\n' | sort | tail -10
+```
+
+确认：
+- 有近期 JPEG（与 approach/crossing 时间对应）
+- 各子目录：`find /data/hangzhouwan/bridge/captures/{ready,pending,failed} -type f | wc -l`
+- `failed/` 不应有大量积压
+
+### 6. 共享运行时目录 (30 秒)
+
+```bash
+stat -c '%U:%G %a %n' /run/hangzhouwan
+ls -la /run/hangzhouwan/
+```
+
+**必须满足：**
+- `root:hangzhouwan 770 /run/hangzhouwan`
+- 4 个 socket 存在：`bridge.sock`、`bridge-capture.sock`、`business.sock`、`video-health.sock`
+
+**如果权限不对：** 见 [TROUBLESHOOTING §14](TROUBLESHOOTING.md#14-runhangzhouwan-权限被改--video-healthsock-创建失败-历史事故)
+
+### 7. 全部服务 (30 秒)
+
+```bash
+for s in hangzhouwan-video hangzhouwan-business hangzhouwan-bridge hangzhouwan-bridge-capture; do
+  printf "%-32s %s\n" "$s" "$(systemctl is-active $s)"
+done
+```
+
+全部必须 `active`。bridge 重启不得影响 video/business。
+
+### 8. 磁盘与内存 (30 秒)
+
+```bash
+df -h / /data
+systemctl show -p MemoryCurrent hangzhouwan-bridge.service
+systemctl show -p NRestarts hangzhouwan-bridge.service
+```
+
+确认：
+- `/data` 使用率 < 80%
+- `MemoryCurrent` < 256MB（MemoryMax 限制）
+- `NRestarts = 0`（或仅因部署重启）
+
+### 9. 日志异常 (1 分钟)
+
+```bash
+journalctl -u hangzhouwan-bridge -n 200 --no-pager | grep -iE 'error|warn|exception|traceback|fail'
+```
+
+正常情况下应无输出或有少量 warning（如 capture socket 短暂不可用）。
+
+---
 
 ## 服务控制
 
@@ -66,225 +187,161 @@ sudo systemctl start   hangzhouwan-bridge.service
 sudo systemctl stop    hangzhouwan-bridge.service
 sudo systemctl restart hangzhouwan-bridge.service
 sudo systemctl enable  hangzhouwan-bridge.service
-sudo systemctl disable hangzhouwan-bridge.service
 sudo systemctl is-active hangzhouwan-bridge.service
-sudo systemctl is-enabled hangzhouwan-bridge.service
 ```
 
-`bridge-ctl` 封装（无需 sudo 也能查状态；启停仍需 sudo）：
+`bridge-ctl` 封装（查状态无需 sudo；启停仍需 sudo）：
 
 ```bash
 sudo bridge-ctl start|stop|restart|enable|disable
 ```
 
+> **安全红线：** 禁止 `sudo systemctl restart hangzhouwan.target`（会连带重启 video/business）。
+> 只允许 `sudo systemctl restart hangzhouwan-bridge.service`。
+
 ## 状态 / 健康
 
 ```bash
-# 速读
-bridge-ctl status
-# === hangzhouwan-bridge.service ===
-#   active:   active
-#   enabled:  enabled
-#   health:   HEALTHY  (uptime=15.4s)
-#   events:   today=6 total=6
-#   source:   mqtt_connected=True received=442 decoded=362
-#   states:   458
-
-# 详细健康 (HEALTHY/DEGRADED/FAILED)
-bridge-ctl health
-bridge-ctl health --json
+bridge-ctl status          # systemd active + 关键计数
+bridge-ctl health          # HEALTHY/DEGRADED/FAILED + mqtt/records
+bridge-ctl health --json   # JSON 格式
 ```
 
-健康状态语义：
-- `HEALTHY` — MQTT 已连接 + 事件正常
-- `DEGRADED` — MQTT 断开 / 磁盘满；服务不退出，会自愈
-- `FAILED` — 长期异常需介入
-- `STARTING` — 启动 < 30s 还未确认 MQTT
+## 生产健康分级
+
+- `HEALTHY` - service active + MQTT connected + records_seen 持续增长 + bridge.sock 正常 +
+  CrossingDetector 正常 + capture trigger 配置与 socket 匹配，无持续异常。
+- `DEGRADED` - MQTT 暂时断连但服务仍活；或 capture socket 不可用但 AIS/Crossing 正常；
+  或磁盘接近阈值。**capture 服务故障只体现为 capture 子系统 DEGRADED，不得使整个 Bridge 变 FAILED。**
+- `FAILED` - daemon 退出 / MQTT 长期无数据 / control socket 不可访问 / 事件目录不可写。
+- `STARTING` - 启动 < 30s 还未确认 MQTT 连接。
+
+> 不得因为 0 Approach / 0 Crossing 判系统故障；判断依据是 AIS 是否持续进入、
+> 状态机是否正常跟踪、真实船是否满足门限。
 
 ## 统计查询
 
 ```bash
-# 表格输出
-bridge-ctl stats
-# events_total = 6     by_bridge: {north: 6, south: 0}
-# uptime_s     = 6840  by_direction: {upstream: 5, downstream: 1}
-# top_ships: MMSI 414402160 count 2; ...
-
-# JSON 给下游消费
-bridge-ctl stats --json | jq '.by_bridge, .by_direction, .top_ships[:3]'
+bridge-ctl stats           # 表格输出
+bridge-ctl stats --json    # JSON 格式
 ```
 
-字段说明见 [docs/STATS.md](STATS.md)。
+输出包括：events_total / events_today / by_bridge / by_direction / by_bridge_direction /
+top_ships / hourly 桶。
 
-## 事件查询
+## 穿桥事件查询
 
 ```bash
-# 最近 20 条
-bridge-ctl events
-
-# 北桥上行
-bridge-ctl events -b north -d upstream -n 50
-
-# 跟踪某船
-bridge-ctl inspect 412345678
-bridge-ctl inspect 412345678 --json
+bridge-ctl events -n 20                           # 最近 20 条
+bridge-ctl events -n 50 --bridge north            # 仅北桥
+bridge-ctl events -n 50 --direction upstream      # 仅上行
+bridge-ctl events --json                          # JSON 格式
+bridge-ctl inspect 413621270                      # 查单船历史
 ```
 
-输出列：`time_utc / bridge / dir / mmsi / name / lat / lon / spd`
+## 趋近预警查询
+
+```bash
+bridge-ctl approach -n 20      # 最近 20 条趋近/ARM 事件
+bridge-ctl approach --json     # JSON 格式
+```
+
+输出字段：time_utc / bridge / dir / mmsi / name / dist_m / eta_s / state
+
+## 抓拍触发状态
+
+```bash
+bridge-ctl capture             # 抓拍触发子系统状态
+bridge-ctl capture --json      # JSON 格式
+```
+
+输出字段：enabled / socket_path / socket_available / worker_alive /
+armed_total(成功) / failed_total(失败) / dropped_total(丢弃) / pending_keys / queue
+
+## 抓拍图片检查
+
+```bash
+# ready 目录最新图片
+find /data/hangzhouwan/bridge/captures/ready -maxdepth 1 -type f -name '*.jpg' \
+  -printf '%TY-%Tm-%Td %TH:%TM  %s  %p\n' | sort | tail -20
+
+# 各状态目录文件数
+for d in ready pending failed diagnostics raw; do
+  printf "%-12s %s\n" "$d" "$(find /data/hangzhouwan/bridge/captures/$d -type f 2>/dev/null | wc -l)"
+done
+```
+
+> **注意：** JPEG 文件名中的时间戳可能显示 `19700124...`（capture app 外部缺陷，
+> 见 [TROUBLESHOOTING §16](TROUBLESHOOTING.md#16-capture_timestamp_blocker-capture-app-文件名-1970)）。
+> 以文件系统 mtime 为准。
 
 ## 日志
 
 ```bash
-# 最近 200 行
-journalctl -u hangzhouwan-bridge -n 200 --no-pager
-
-# 实时跟踪
-journalctl -u hangzhouwan-bridge -f
-
-# 仅错误
-journalctl -u hangzhouwan-bridge -p err -f
-
-# 按时间范围
+# Bridge 日志
+journalctl -u hangzhouwan-bridge -n 200          # 最近 200 行
+journalctl -u hangzhouwan-bridge -f              # 实时跟随
 journalctl -u hangzhouwan-bridge --since "1 hour ago"
+
+# Capture 日志
+journalctl -u hangzhouwan-bridge-capture -n 100
+
+# 快捷命令
+bridge-ctl logs -n 200
+bridge-ctl logs -f
 ```
 
-`bridge-ctl logs [-n 200] [-f]` 是同样命令的封装。
-
-### 关键日志模式
-
-| 模式 | 含义 |
-|---|---|
-| `daemon start \| version=0.2.0` | 进程启动 |
-| `service start: source=mqtt` | AIS 消费线程启动 |
-| `subscribed upAIS/#` | MQTT 订阅成功 |
-| `crossing \| bridge=north direction=upstream mmsi=...` | 捕获到一次过桥 |
-| `stats \| events=N today=M by_bridge=...` | 周期统计（每 30s 一行） |
-| `MQTT connect error: ...` | broker 不可达，自动重试 |
-| `MQTT connect failed reason_code=5` | 凭证错误 |
-| `alerts write failed (disk full?)` | 磁盘满 |
-
-## 配置热重载
+## Socket 检查
 
 ```bash
-# 1) 改 yaml
-sudo vim /etc/hangzhouwan/bridge.yaml
-
-# 2) 重启
-sudo systemctl restart hangzhouwan-bridge.service
+ls -la /run/hangzhouwan/
+stat -c '%U:%G %a %n' /run/hangzhouwan
 ```
 
-> v0.2.0 的 `bridge-ctl reload` 仅标记 `_reload_event`，下一轮日志会提及，但**不**真正重读 yaml。下版本实现。
+期望：
+```
+root:hangzhouwan 770 /run/hangzhouwan
+srw-rw---- ... bridge.sock            (hangzhouwan-business)
+srw-rw---- ... bridge-capture.sock    (hangzhouwan-video)
+srw-rw---- ... business.sock          (hangzhouwan-business)
+srw-rw---- ... video-health.sock      (hangzhouwan-video)
+```
 
-## 启动前自检
+## 磁盘检查
+
+```bash
+df -h / /data
+```
+
+清理旧日志（>90 天）：
+```bash
+find /data/hangzhouwan/bridge/logs/ -name "*.jsonl" -mtime +90 -delete
+```
+
+## 预检
 
 ```bash
 bridge-ctl preflight
 ```
 
-逐项检查：config / env / broker TCP / output_dir 写权限 / socket 目录。
+检查：配置文件可加载 / broker TCP 可达 / 输出目录可写 / socket 目录存在。
 
-## 数据文件
-
-| 路径 | 说明 | 滚动 |
-|---|---|---|
-| `/data/hangzhouwan/bridge/logs/bridge/crossings-{date}.jsonl` | 过桥事件 | UTC 日 |
-| `/data/hangzhouwan/bridge/logs/bridge/alerts-{date}.jsonl` | 告警 (含 crossing) | UTC 日 |
-| `/data/hangzhouwan/bridge/logs/bridge/crossings.schema.json` | JSON Schema | 一次性 |
-| `/run/hangzhouwan/bridge.sock` | 控制 socket | 临时 |
-| `journalctl -u hangzhouwan-bridge` | 运行日志 | journald 管理 |
-
-## 容量预估
-
-- 实测：~3 事件/小时（北桥，南桥流量更稀疏）
-- 每条事件 ~500 字节 → 1.5 MB/天
-- 30 天 → 45 MB
-- alerts 与 events 同等量级
-- journald 上限 50MB (与现有配置一致)
-- 总磁盘占用 < 200MB / 月
-
-## 备份与归档
+## 回滚
 
 ```bash
-# 打包昨日数据
-DATE=$(date -u -d "yesterday" +%Y%m%d)
-tar czf /backup/bridge-${DATE}.tar.gz \
-  /data/hangzhouwan/bridge/logs/bridge/crossings-${DATE}.jsonl \
-  /data/hangzhouwan/bridge/logs/bridge/alerts-${DATE}.jsonl
+# 查看当前/上一个版本
+readlink -f /opt/hangzhouwan-bridge/current
+readlink -f /opt/hangzhouwan-bridge/previous
 
-# 清理 90 天前 (慎用)
-find /data/hangzhouwan/bridge/logs/bridge/ -name "*.jsonl" -mtime +90 -delete
-```
-
-## 与 hangzhouwan.target 的关系
-
-`hangzhouwan-bridge.service` 声明 `PartOf=hangzhouwan.target` 与 `WantedBy=hangzhouwan.target`。
-- 已自动 enable 进 `/etc/systemd/system/hangzhouwan.target.wants/`
-- `systemctl start hangzhouwan.target` 拉起本服务
-- `systemctl stop hangzhouwan.target` 一并停
-- 独立 `start/stop` 互不影响
-
-## 与 hzwctl 的关系
-
-`hzwctl` (现有业务侧) 与 `bridge-ctl` 完全独立：
-- 不同单元 / 不同 socket / 不同数据目录
-- `hzwctl` 不知道 `bridge-ctl` 存在
-- `bridge-ctl` 也不知道 `hzwctl` 存在
-- 后续可统一 CLI，但当前解耦
-
-## 凭证切换
-
-真实凭证在 `/etc/hangzhouwan/bridge.env`：
-
-```bash
-sudo vim /etc/hangzhouwan/bridge.env
-# 改 BRIDGE_MQTT_USERNAME / BRIDGE_MQTT_PASSWORD
+# 回滚到上一个版本（legacy release 用 --force）
+sudo tools/release/activate_release.sh --force /opt/hangzhouwan-bridge/previous
 sudo systemctl restart hangzhouwan-bridge.service
+bridge-ctl health
 ```
 
-不需改 yaml，env 优先级最高。
-
-## 升级代码
+## 版本信息
 
 ```bash
-cd /opt/hangzhouwan-bridge/releases
-sudo -u hangzhouwan-business git clone https://github.com/lr12338/hangzhouwan-bridge.git v0.3.0
-sudo -u hangzhouwan-business /opt/hangzhouwan-bridge/releases/v0.3.0/venv/bin/pip install -r v0.3.0/requirements.lock
-sudo systemctl stop hangzhouwan-bridge.service
-sudo ln -sfn /opt/hangzhouwan-bridge/releases/v0.3.0 /opt/hangzhouwan-bridge/current
-sudo systemctl start hangzhouwan-bridge.service
-bridge-ctl version  # 确认升级
+bridge-ctl version
+cat /opt/hangzhouwan-bridge/current/VERSION
 ```
-
-## 抓拍 (bridge_capture_app) 集成
-
-> 2026-08-12 状态：抓拍服务在 `bm1684` 上已 IDLE 起来，bmodel 加载、UDS
-> 监听正常；AIS 自动 trigger (`bridge.yaml::capture.enabled`) 仍为 false
-> 等待 ROI 校准。详见 `../CHANGELOG.md` 与 `../docs/DEPLOY.md` 抓拍章节。
-
-```bash
-# 抓拍服务状态（独立于 bridge）
-systemctl status hangzhouwan-bridge-capture
-journalctl -u hangzhouwan-bridge-capture -n 100
-
-# 手工 ARM（不经 AIS，独立触发一次抓拍）
-# 见 hangzhouwan/docs/bridge-capture.md “手工 ARM 测试” 一节。
-
-# 抓拍目录
-find /data/hangzhouwan/bridge/captures/ready -maxdepth 1 -type f -name '*.jpg' -ls
-find /data/hangzhouwan/bridge/captures/failed -maxdepth 1 -type f -name '*.json' -ls
-
-# 开启 AIS 自动 trigger（仅在 ROI 校准后）
-sudo sed -i 's/enabled: false/enabled: true/' /etc/hangzhouwan/bridge.yaml
-sudo systemctl restart hangzhouwan-bridge.service   # 只重启 bridge，不要 restart target
-
-# 关闭 AIS 自动 trigger（不影响 A/B）
-sudo sed -i 's/enabled: true/enabled: false/' /etc/hangzhouwan/bridge.yaml
-sudo systemctl restart hangzhouwan-bridge.service
-```
-
-## 已知限制
-
-- `bridge_crossing/stats.py::snapshot()` 已包含 `events_today` 字段。
-  旧版本每 30s 一条 `WARNING | stats loop error: 'events_today'` 已修复。
-- `bridge-ctl approach` 子命令未实现，使用 `bridge-ctl events -n 20` 查
-  最近事件，或 `journalctl -u hangzhouwan-bridge | grep 'approach arm'`。
