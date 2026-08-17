@@ -305,3 +305,88 @@
 ### 用户后续操作
 - 任何时候粘贴 `bash verify_gate6.sh` 即可知 Gate 6 状态
 - 详见 `docs/verify-guide.md`（已含完整检查入口）
+
+## Cycle 28: 414402810 真流量过桥监控 (2026-08-17 14:20-14:24)
+
+### 监控事件
+用户实时跟踪 414402810 (MING ZHOU 97) 北桥穿越完整过程。
+
+### 完整时间线（实际事件）
+
+| 时刻 (CST) | 事件 | 来源 |
+|---|---|---|
+| 14:08:42 | 船首次在 stream_A 出现 (score 0.768) | business_enrichment |
+| 14:20:19 | 桥端 ARM 触发 (距离 488m, ETA 82s) | bridge-ctl approach |
+| 14:20:19 | 抓拍端 run_session 启动 (active_sessions=1) | capture UDS |
+| 14:21:10-12 | 抓拍端候选窗口收集 3 帧 | 抓拍内部 |
+| 14:21:19 | 实际抓拍时刻 (frame timestamp) | 图像角标 |
+| 14:21:59 | 船穿越 nav hole (速度 11.7 kts, 航向 240.6°) | bridge crossings |
+| 14:23:11 | 抓拍文件写入磁盘 (mtime) | filesystem |
+
+### 抓拍结果 (3 帧，写入 /data/hangzhouwan/bridge/captures/ready/)
+- `north_414402810_t0_19700128221110_3f33262f_f1_box.jpg` 500283B
+- `north_414402810_t0_19700128221111_3f33262f_f2_box.jpg` 501564B
+- `north_414402810_t0_19700128221112_3f33262f_f0_box.jpg` 498451B
+
+### 质量分析 (⚠️ 发现重大部署问题)
+
+**verify_gate6.sh 报告：VERIFIED** (基于 size + MMSI whitelist)
+
+**视觉分析：3 帧均为 FALSE POSITIVE**
+
+| 检查项 | 实测 | 应通过条件 | 结果 |
+|---|---|---|---|
+| File size | 498-501 KB | > 100 KB | ✅ |
+| MMSI not in FP whitelist | 414402810 (非 413581510/413535370) | ✓ | ✅ |
+| YOLO score | **0.38-0.39** (3 帧均一致) | ≥ 0.7 | ❌ |
+| Bbox 中心位置 (nx, ny) | **(0.083, 0.62)** | nx ≥ 0.32 + ny ≥ 0.55 | ❌ nx<0.32 |
+| Bbox 在 forbidden (0, 0.45, 0.32, 0.85)? | **YES** | 应 reject | ❌ 应被 F1 拒绝 |
+| 实际船舶 414402810 可见? | **NO** (图像中无船) | 应能看到船 | ❌ |
+
+**根因分析 (CRITICAL DEPLOYMENT GAP)**:
+
+`hangzhouwan-bridge-capture.service` 的 ExecStart 缺少新过滤器的 CLI flags：
+```
+--bmodel ... --device 0 --capture-dir ... --socket ...
+--north-url-env ... --south-url-env ... --fps 5
+                                    ↑ 缺少:
+                                      --min-top-score 0.7  (F2)
+                                      --forbidden-region 0,0.45,0.32,0.85  (F1)
+                                      --min-sharpness 30  (F3)
+```
+
+`make_bridge_cfg("north")` **未**写入默认值（虽然 commit msg 说"north 默认配置"）。
+实际生效的 north 配置：
+- min_vertical_position = 0.55 (line 189 code default) ✅ ACTIVE
+- min_top_score = 0 (cfg default, OFF) ❌
+- min_sharpness = 0 (cfg default, OFF) ❌
+- roi.forbidden = empty ❌
+
+ctest 26/26 验证了逻辑正确性，但**部署到生产时这些 flag 没传给 capture app**。
+
+### 应采取的修复
+
+```diff
+- /etc/systemd/system/hangzhouwan-bridge-capture.service
+- ExecStart=/opt/hangzhouwan/current/bin/bridge_capture_app \
+-   --bmodel ... --device 0 ... --fps 5
++ ExecStart=/opt/hangzhouwan/current/bin/bridge_capture_app \
++   --bmodel ... --device 0 ... --fps 5 \
++   --min-top-score 0.7 \
++   --forbidden-region 0,0.45,0.32,0.85 \
++   --min-sharpness 30
+```
+
+或将 `make_bridge_cfg("north")` 改为写入这些默认值（line 53-64 当前的实现是空 defaults）。
+
+### Gate 6 状态更新
+
+- verify_gate6.sh: VERIFIED (file size + MMSI) — 形式通过
+- 视觉验证: 3/3 帧为 FALSE POSITIVE
+- 设计目标: ❌ 未达成 (F1/F2/F3 过滤器在生产中未激活)
+- **需要重新部署 release 加上 CLI flags 才能完成 Gate 6 的质量目标**
+
+### 待处理
+- 等待用户决策：(a) 升级 systemd unit + 重新激活，或 (b) 修改 make_bridge_cfg 默认值
+- 修复后重新等待 ship approach 事件验证
+- 修复前这 3 个文件应被人工标注为 FP 案例（已写 state.md 但保留 6 个文件作为 evidence）
