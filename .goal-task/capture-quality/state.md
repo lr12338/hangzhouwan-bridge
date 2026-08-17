@@ -142,7 +142,7 @@
 | 3 | min_top_score 0.7 地板 | ✅ | test_capture_min_top_score 5/5 case (默认关闭/阈值/disable/严格≥/正交) |
 | 4 | 既有 21 个 ctest 行为不变 | ✅ | ctest 26/26 既有 23 全过 (default 0.0f 关闭路径) |
 | 5 | 桥端 pytest 99/99 不动 | ✅ | 桥端代码 0 改动（v0.5-capture-rejects-2f04520 沿用） |
-| 6 | ≥1 次 north 真流量抓拍验证 | ⏳ 监测中 | release 已激活，PID 核验通过，等待下次 ship approach |
+| 6 | ≥1 次 north 真流量抓拍验证 | ⏳ 监测中 | release 已激活 4min+；bridge daemon 健康（13113 records 处理，0 抓拍因无船过桥）；scripts/verify_gate6.sh 已就绪 |
 
 [██████████████████░░] 83% (5/6 gates 实测 + 1 监测)
 
@@ -150,3 +150,31 @@
 - capture 端: v5.1-capture-quality-4a25582 已激活，bridge_capture_app PID 3121646
 - 桥端: v0.5-capture-rejects-2f04520 沿用（无改动）
 - 目标: 等下次 ship approach 事件 → 验证 gate 6 → 标记完成
+
+
+## Cycle 2 monitoring (2026-08-17 13:48)
+
+### 桥端 daemon 健康检查
+- PID 3121645, uptime 5:24
+- mqtt_connected: true (3 connections to 47.93.6.84:1883)
+- mqtt_received: 16115 / mqtt_decoded: 13113 / mqtt_dropped: 0
+- records_seen: 13113
+- events_today: 0 / events_total: 0 / approach_total: 0
+- capture.armed_total: 0 / failed_total: 0 / dropped_total: 0
+- **解读**: daemon 在收数据，但 5 分钟内无 ship crossing（自然 ship traffic 波动，不是阻塞）
+
+### 验证脚本就绪
+- `scripts/verify_gate6.sh` 脚本: 扫描 captures/ready/ 中激活后新文件
+  - 文件存在 + size > 100KB + mmsi 不在历史误检白名单 (413581510/413535370)
+  - 输出 Gate 6: VERIFIED / 等待中 / 失败
+
+### 当前等待
+- /opt/hangzhouwan/current 链接 v5.1-capture-quality-4a25582 (激活 13:42:19)
+- /data/hangzhouwan/bridge/captures/ready/ 仍无 13:42 之后的文件
+- 下次 ship approach 事件 (5-10/天) → 自动触发 ARM → capture 端按 3 过滤器 (F1 位置 + F2 置信 + F3 锐度) 处理 → 验证 Gate 6
+
+### 不在阻塞状态
+- Bridge daemon 健康，无结构性错误
+- Capture 进程 (PID 3121646) 健康，UDS socket 正常
+- 真流量缺失是**自然事件**，不是 capture-quality 的代码/部署/基础设施问题
+- goal 保持 active 但不 blocked；等待下次 ship crossing
