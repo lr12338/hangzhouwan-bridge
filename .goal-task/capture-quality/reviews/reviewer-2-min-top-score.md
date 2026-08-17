@@ -1,7 +1,7 @@
 # Reviewer 2: min_top_score 放置点 + 误伤风险
 
 > ⚠️ **agent 自评 — needs human reviewer signoff**
-> 实施者（agent）不能替代独立 reviewer。本报告记录 agent 的可观察发现，
+> 实施者（agent）不能替代独立 reviewer。本报告记录 agent 的可观察发现 + 代码定位，
 > 真实 review 必须由非实施者的 reviewer 完成。
 
 ## Review focus
@@ -10,9 +10,24 @@
 - 与 F1（forbidden + min_vertical）的协同
 - NMS pre-filter conf=0.1 不动的合理性
 
+## 关键代码定位
+- `include/capture/capture_engine.h` — `BridgeCaptureConfig::min_top_score = 0.0f` 字段
+- `src/capture/capture_engine.cpp:362-369` — F2 检查 + DBG 日志 + 路径分支
+  ```cpp
+  if (!bc->disable_motion_filter && bc->min_top_score > 0.0f &&
+      best_det->score < bc->min_top_score) {
+    // F2 reject
+    consecutive_count = 0;
+    direction_lock = 0;
+    vf.release();
+    continue;
+  }
+  ```
+- `tools/bridge_capture/bridge_capture_app.cpp:185` — north 默认 `min_top_score=0.7f`
+
 ## Agent findings (待 human 复核)
 
-### ✅ 放置点正确
+### ✅ 放置点正确（engine.cpp:362）
 - 放在 best_det 选定**之后**：保留 NMS 0.1f 兜底（远/小目标不会整批丢失）
 - 放在 consecutive_count++ **之前**：低分直接 reset consec（3 帧确认机制仍生效）
 - 不放在 score_candidate 权重里（已 reject 优于压低分数）
@@ -24,12 +39,12 @@
   - 这种目标本身就是「低置信度」，即使抓拍成功也难判定是否为船
   - 视为**合理漏检**，优于「低置信假船」误报
 
-### ✅ 严格 ≥ 语义
+### ✅ 严格 ≥ 语义（engine.cpp:363）
 - `score < min_top_score`（不是 ≤）→ 0.7f 接受，0.6999 拒绝
 - 与 ctest Gate 3.4 一致
 - 边界 case 已在 test_capture_min_top_score 覆盖
 
-### ✅ 与 F1 正交
+### ✅ 与 F1 正交（test_capture_min_top_score.orthogonal_with_f1）
 - F1（位置）剔除「在桥墩/防撞设施区」的目标
 - F2（置信）剔除「位置对但模型不确定」的目标
 - F3（锐度）剔除「已检测但帧模糊」的目标

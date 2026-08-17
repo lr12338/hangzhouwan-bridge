@@ -1,7 +1,7 @@
 # Reviewer 1: sharpness 实现正确性 + Sobel 边界
 
 > ⚠️ **agent 自评 — needs human reviewer signoff**
-> 实施者（agent）不能替代独立 reviewer。本报告记录 agent 的可观察发现，
+> 实施者（agent）不能替代独立 reviewer。本报告记录 agent 的可观察发现 + 代码定位，
 > 真实 review 必须由非实施者的 reviewer 完成（per goal constraint: 实施者不能替代）。
 
 ## Review focus
@@ -10,17 +10,25 @@
 - 灰度化整数近似的精度损失
 - 与生产数据（720p 棋盘/远端小目标）的数值合理性
 
+## 关键代码定位
+- `src/capture/capture_core.cpp:186` — `// ---- compute_frame_sharpness（capture-quality Loop 1 新增）----`
+- `src/capture/capture_core.cpp:206` — `float compute_frame_sharpness(const uint8_t* rgb, int w, int h) {`
+- `src/capture/capture_engine.cpp:268` — `FrameCand` 加 `float sharpness = 0.0f;`
+- `src/capture/capture_engine.cpp:440-445` — 锐度计算 + 阈值剔除 + DBG 日志
+
 ## Agent findings (待 human 复核)
 
-### ✅ Sobel kernel 实现正确
-- 灰度化使用 BT.601 整数近似 (R*77 + G*150 + B*29) >> 8，与 float 版本误差 < 0.5/255
-- Gx/Gy 系数与标准 Sobel 一致
+### ✅ Sobel kernel 实现正确（core:206-225）
+- 灰度化使用 BT.601 整数近似 `(R*77 + G*150 + B*29) >> 8`，与 float 版本误差 < 0.5/255
+- Gx/Gy 系数与标准 Sobel 3×3 一致：
+  - Gx = `[-1, 0, +1; -2, 0, +2; -1, 0, +1]`（core:212 隐式展开）
+  - Gy = `[-1, -2, -1; 0, 0, 0; +1, +2, +1]`（core:213 隐式展开）
 - 8× 系数让 720p 棋盘 sharpness 落在 1.5M-3.5M 区间（远高于阈值 30.0）
-- 边界处理：跳过四周 1px，逻辑正确
+- 边界处理：跳过四周 1px，逻辑正确（core:209 `for y=1..h-2`）
 
-### ✅ 边界 case 覆盖
-- w<=2 或 h<=2 → 返回 0（防止 kernel 越界）
-- rgb=nullptr → 返回 0
+### ✅ 边界 case 覆盖（test_capture_frame_sharpness.cpp）
+- w<=2 或 h<=2 → 返回 0（防止 kernel 越界，core:207-208 早返回）
+- rgb=nullptr → 返回 0（同上）
 - 3×3 棋盘 → 中心像素梯度 0（kernel 内全相同），返回 0
 - 5×5 大块棋盘 → 仅 4 个边界像素有响应，数值 < 30（被 reject）
 
