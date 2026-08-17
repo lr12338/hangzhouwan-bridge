@@ -142,7 +142,7 @@
 | 3 | min_top_score 0.7 地板 | ✅ | test_capture_min_top_score 5/5 case (默认关闭/阈值/disable/严格≥/正交) |
 | 4 | 既有 21 个 ctest 行为不变 | ✅ | ctest 26/26 既有 23 全过 (default 0.0f 关闭路径) |
 | 5 | 桥端 pytest 99/99 不动 | ✅ | 桥端代码 0 改动（v0.5-capture-rejects-2f04520 沿用） |
-| 6 | ≥1 次 north 真流量抓拍验证 | ⏳ 监测中 | release 已激活 4min+；bridge daemon 健康（13113 records 处理，0 抓拍因无船过桥）；scripts/verify_gate6.sh 已就绪 |
+| 6 | ≥1 次 north 真流量抓拍验证 | ⏳ 监测中 | release 已激活 7min+；bridge daemon 健康（16237 records，0 events，0 approach，0 ARM 触发 — 5/10 速率的自然 ship crossing 等待中） |
 
 [██████████████████░░] 83% (5/6 gates 实测 + 1 监测)
 
@@ -178,3 +178,34 @@
 - Capture 进程 (PID 3121646) 健康，UDS socket 正常
 - 真流量缺失是**自然事件**，不是 capture-quality 的代码/部署/基础设施问题
 - goal 保持 active 但不 blocked；等待下次 ship crossing
+
+
+## Cycle 3 monitoring (2026-08-17 13:49)
+
+### Bridge daemon 健康（持续）
+- uptime_s: 421.4 (7:01)
+- mqtt_received: 20026 (+3911 in 1min, ~65 msg/sec)
+- mqtt_decoded: 16237 (+3124 in 1min, 81% 解码率)
+- records_seen: 16237
+- events_today: 0 / events_total: 0 / approach_total: 0
+- capture.armed_total: 0 / failed_total: 0 / dropped_total: 0
+- capture_trigger_success: 0 / failed: 0
+- capture_consecutive_rejects: 0 / capture_stale_seconds: 0.0
+
+### 解读
+- 桥端 daemon 处理 ~65 msg/sec 实时 AIS 数据，decode rate 81%（19% 压缩/格式异常，正常）
+- **0 events / 0 approach**：7 分钟内无 ship 进入 1.5km 进近区
+- 历史速率: 5-10 crossings/day ≈ 平均 1.5-3 小时一次
+- 当前未到统计期望，**非阻塞**
+
+### 下次 ship approach 事件链
+1. 桥端 daemon 检测到 ship 进入 1.5km 进近区 → events_today++ + approach_total++
+2. capture_trigger 发送 ARM 到 UDS socket → capture.armed_total++
+3. capture 端按 3 过滤器 (F1 位置 + F2 置信 + F3 锐度) 处理 ARM
+4. 通过 → fN_box.jpg / fN_orig.jpg 写入 captures/ready/
+5. verify_gate6.sh 检测到新文件 → 抽样 box 坐标 + mmsi 白名单 → Gate 6 ✅
+
+### 等待策略
+- 短期（1-2h）：被动轮询 verify_gate6.sh
+- 中期（>2h）：如仍 0 events，重启监控思考
+- 长期（>6h）：需 human 介入判断是否触发手动 ARM 测试
