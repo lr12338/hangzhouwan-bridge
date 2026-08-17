@@ -47,6 +47,12 @@ _DEFAULT_STALE_SEC = 600.0
 # 拖轮白名单（AIS Type 5 ship_type）：pilot/SAR/tug/port tender/law enforcement
 _TUG_SHIP_TYPES = frozenset({50, 51, 52, 53, 54})
 
+# 连续拒绝告警阈值：bridge 端 ARM 连续 _CAPTURE_REJECT_THRESHOLD 次被 capture 拒收
+# 触发 _LOG.error。原因通常是 capture app 不可用 / state 卡死 / 异常。
+# 3 次 ≈ 12+ 小时静默卡死（生产 1-5 次 ARM/天），阈值=灵敏度与误报的折衷。
+# 暴露为 CaptureTriggerClient 构造参数，便于运维调优。
+_DEFAULT_REJECT_THRESHOLD = 3
+
 
 def _is_tug(ship_type: int) -> bool:
     return int(ship_type or 0) in _TUG_SHIP_TYPES
@@ -128,6 +134,7 @@ class CaptureTriggerClient:
         queue_size: int = _DEFAULT_QUEUE_SIZE,
         stale_sec: float = _DEFAULT_STALE_SEC,
         session_timeout_sec: float = 180.0,
+        reject_threshold: int = _DEFAULT_REJECT_THRESHOLD,
     ) -> None:
         self.socket_path = socket_path
         self.enabled = enabled
@@ -135,6 +142,15 @@ class CaptureTriggerClient:
         self._queue_size = max(1, int(queue_size))
         self._stale_sec = float(stale_sec)
         self._session_timeout_sec = float(session_timeout_sec)
+        # 连续拒绝告警窗口（修复 bridge 4 天 silent 卡死 0/0 告警）：
+        # - 任何 arm accepted / bridge reaper 释放 / pending 成功投递 都重置为 0
+        # - 任何 arm rejected（capture 拒收 reason="bridge busy" 等）/ 发送失败 / 不可用
+        #   都递增；连续 >= reject_threshold 触发 _LOG.error
+        self._reject_threshold = max(1, int(reject_threshold))
+        self._capture_consecutive_rejects: int = 0
+        # 最近一次成功 arm 发送的 monotonic 时刻（任何 bridge 都算）；0 表示从未发过
+        # stats() 中暴露 capture_stale_seconds = now - _last_arm_sent_ts
+        self._last_arm_sent_ts: float = 0.0
         self._lock = threading.Lock()
         self._armed: Dict[str, float] = {}  # (mmsi,bridge) -> monotonic arm 时刻
         self._busy_until: Dict[str, float] = {}  # bridge -> monotonic 截止时刻
@@ -253,6 +269,14 @@ class CaptureTriggerClient:
             busy = dict(self._busy_until)
             busy_sessions = dict(self._busy_session)
             pending_by_bridge = {b: len(p) for b, p in self._pending.items()}
+            consecutive_rejects = self._capture_consecutive_rejects
+            last_arm_sent = self._last_arm_sent_ts
+        # capture_stale_seconds: 自上次成功 arm 以来经过的秒数；从未 send 为 0.0
+        # 用于监控 capture 静默卡死（应 < 24h，超过触发人工介入）
+        if last_arm_sent <= 0.0:
+            capture_stale_seconds = 0.0
+        else:
+            capture_stale_seconds = max(0.0, time.monotonic() - last_arm_sent)
         return {
             "enabled": self.enabled,
             "socket_path": self.socket_path,
@@ -268,6 +292,10 @@ class CaptureTriggerClient:
             "queue_used": self._queue.qsize(),
             "worker_alive": self._worker is not None and self._worker.is_alive(),
             "socket_available": os.path.exists(self.socket_path),
+            # 2026-08-17 capture-reliability 新增：连续拒绝窗口 + 最后 arm 时间
+            "capture_consecutive_rejects": consecutive_rejects,
+            "capture_stale_seconds": capture_stale_seconds,
+            "capture_reject_threshold": self._reject_threshold,
         }
 
     def health(self) -> dict:
@@ -299,6 +327,22 @@ class CaptureTriggerClient:
             finally:
                 self._queue.task_done()
         self._idle.set()
+
+    def _maybe_log_reject_alarm(self, why: str) -> None:
+        """连续拒绝窗口达阈值 → 触发 ERROR 日志（仅在锁内调用）。
+
+        修复 4 天 silent 卡死 0/0 告警：bridge 端 ARM 一直失败但 _LOG 仅 warning，
+        累计 failed_total=72 也无 ERROR。此函数基于滚动窗口（连续）触发 ERROR，
+        让人工/sre 在第一时刻收到告警。
+        """
+        if self._capture_consecutive_rejects >= self._reject_threshold:
+            _LOG.error(
+                "capture 连续拒绝告警 | consecutive=%d threshold=%d why=%s "
+                "armed_total=%d failed_total=%d last_arm_sent_age_sec=%.1f",
+                self._capture_consecutive_rejects, self._reject_threshold, why,
+                self._armed_total, self._failed_total,
+                (time.monotonic() - self._last_arm_sent_ts) if self._last_arm_sent_ts else 0.0,
+            )
 
     def _deliver(self, event) -> None:
         """实际发送 arm 命令并更新计数（仅 worker 线程调用）。
@@ -347,6 +391,8 @@ class CaptureTriggerClient:
             _LOG.warning("arm 发送异常 (capture app 是否在运行?): %s", e)
             with self._lock:
                 self._failed_total += 1
+                self._capture_consecutive_rejects += 1
+                self._maybe_log_reject_alarm("send exception")
             return
         if resp is None:
             _LOG.warning(
@@ -355,16 +401,25 @@ class CaptureTriggerClient:
             )
             with self._lock:
                 self._failed_total += 1
+                self._capture_consecutive_rejects += 1
+                self._maybe_log_reject_alarm("socket unavailable / no response")
             return
         accepted = bool(resp.get("accepted"))
+        reject_reason = ""
         with self._lock:
             if accepted:
                 self._armed_total += 1
                 # 注册 bridge busy：与 req.timeout_sec 同源
                 self._busy_until[event.bridge] = time.monotonic() + arm_timeout
                 self._busy_session[event.bridge] = f"{event.mmsi}:{event.trigger_ts_ms}"
+                # arm accepted → 重置连续拒绝窗口 + 记录最近发送时刻
+                self._capture_consecutive_rejects = 0
+                self._last_arm_sent_ts = time.monotonic()
             else:
                 self._failed_total += 1
+                self._capture_consecutive_rejects += 1
+                reject_reason = str(resp.get("reason", "?"))
+                self._maybe_log_reject_alarm(f"capture rejected: {reject_reason}")
         if accepted:
             _LOG.info(
                 "arm accepted | %s %s mmsi=%s ship_type=%d session=%s state=%s",
@@ -375,8 +430,9 @@ class CaptureTriggerClient:
             # bridge 被占：等 confirm_crossing / reaper 拉下一条
         else:
             _LOG.info(
-                "arm rejected | %s mmsi=%s reason=%s",
-                event.bridge, event.mmsi, resp.get("reason", "?"),
+                "arm rejected | %s mmsi=%s reason=%s consecutive=%d",
+                event.bridge, event.mmsi, reject_reason,
+                self._capture_consecutive_rejects,
             )
             # 拒绝通常意味着桥端阻塞/不健康；bridge busy 不再更新（先前 ARM 还在跑）
             # 这里不主动拉 pending：等下次 confirm 或 reaper
@@ -426,7 +482,13 @@ class CaptureTriggerClient:
                 return
 
     def _reap_expired(self) -> None:
-        """扫描所有 bridge busy 到期项；到期后释放并尝试拉起 pending。"""
+        """扫描所有 bridge busy 到期项；到期后释放并尝试拉起 pending。
+
+        reaper 成功释放 bridge busy 时也重置 _capture_consecutive_rejects 窗口：
+        场景：capture 端之前因 state 卡死连续拒收，session timeout 后 reaper 释放
+        bridge，pending 队列中的事件被 kick；下一轮若 capture 已恢复并接受 arm，
+        不应再因"之前连续拒收"叠加触发 ERROR。
+        """
         expired: List[str] = []
         with self._lock:
             now = time.monotonic()
@@ -438,4 +500,8 @@ class CaptureTriggerClient:
                       bridge, self._session_timeout_sec)
             with self._lock:
                 self._release_bridge_locked(bridge)
+                # reaper 重置：bridge 已被释放，等待下次 deliver 验证 capture 健康
+                if self._capture_consecutive_rejects > 0:
+                    _LOG.info("reaper 重置连续拒绝窗口 (was %d)", self._capture_consecutive_rejects)
+                    self._capture_consecutive_rejects = 0
             self._kick_pending(bridge)
