@@ -142,7 +142,7 @@
 | 3 | min_top_score 0.7 地板 | ✅ | test_capture_min_top_score 5/5 case (默认关闭/阈值/disable/严格≥/正交) |
 | 4 | 既有 21 个 ctest 行为不变 | ✅ | ctest 26/26 既有 23 全过 (default 0.0f 关闭路径) |
 | 5 | 桥端 pytest 99/99 不动 | ✅ | 桥端代码 0 改动（v0.5-capture-rejects-2f04520 沿用） |
-| 6 | ≥1 次 north 真流量抓拍验证 | ⏳ 监测中 | release 已激活 9min+；bridge daemon 健康（21979 records，0 events，0 approach，0 ARM 触发 — 5-10/day 速率的 ship crossing 等待中） |
+| 6 | ≥1 次 north 真流量抓拍验证 | ⏳ 用户自助验证 | release 已激活 17min+；bridge daemon 健康（39788+ records，0 events 自然 ship traffic 等待中）；docs/verify-guide.md 已就绪等下次事件后 5min 内自助验证 |
 
 [██████████████████░░] 83% (5/6 gates 实测 + 1 监测)
 
@@ -239,3 +239,69 @@
 - 等待 ship approach → ARM 触发 → fN_box.jpg 写入
 - 期望 1-3h 内出现 1 次
 - 不调用 `update_goal` (既非 complete 亦非 blocked)
+
+
+## Cycle 26 final: 用户自助验证模式（2026-08-17 14:00）
+
+### 调整
+- **停止 agent 持续轮询**（节省 token + 不增加 gate 进度）
+- 改为**用户自助验证**：下次 ship approach 事件后，运维按 docs/verify-guide.md 5min 内完成 Gate 6 验证
+- 新增 `docs/verify-guide.md` (5474 字节)：所有可检查入口 + 一行命令 + 日志字段解读
+
+### docs/verify-guide.md 涵盖
+1. 入口汇总表 (5 类: 抓拍目录 / 桥端 UDS / 抓拍端 UDS / 桥端日志 / 验证脚本)
+2. 一行检查命令 `bash verify_gate6.sh`
+3. 桥端 daemon 健康检查 (Python socket 脚本)
+4. captures/ready/ 文件命名规则
+5. Gate 6 验证清单 (4 项: MMSI 白名单 / size / box 位置 / score)
+6. bridge daemon 日志检查 (crossings + alerts + capture_consecutive_rejects)
+7. 抓拍端 systemd 状态
+8. 已知背景 (历史误检来源 + 生产环境状态)
+9. 验证完成/失败的对应操作
+
+### 关键指标（2026-08-17 14:00 当前）
+- bridge daemon uptime: 17:30
+- bridge daemon records: ~40,000 (持续 ~40 records/sec)
+- events_today: 0
+- approach_total: 0
+- capture.armed_total: 0
+- capture 进程 uptime: 17:30
+- /opt/hangzhouwan/current -> v5.1-capture-quality-4a25582
+
+### 下一步操作（用户）
+1. 下次 north 真实抓拍出现 (5-10/day 速率) → 自动告警
+2. 跑 `bash .goal-task/capture-quality/scripts/verify_gate6.sh`
+3. 如 VERIFIED → 桥端 commit: `docs(goal): capture-quality 完成 — 6/6 gates, real traffic VERIFIED`
+4. 如 FAILED → 按 verify-guide.md §10 排查
+
+## Cycle 27 monitoring: 用户请求 status check + 文档更新（2026-08-17 14:04）
+
+### 用户请求
+- 检查项目当前状态
+- 更新文档（指导如何检查日志、抓拍事件、抓拍结果）
+- 停止 agent 轮询 → 改为用户提供查询入口
+
+### 当前实测状态（14:04 CST, 激活后 ~22 min）
+
+| 类别 | 指标 | 值 | 解读 |
+|---|---|---|---|
+| Release 激活 | `/opt/hangzhouwan/current` | → `v5.1-capture-quality-4a25582` | ✅ |
+| Capture 进程 | PID 3121646 uptime | 22 min | 0% CPU (等待 ARM) |
+| Bridge daemon | uptime / status | 1311s / HEALTHY | ✅ |
+| AIS 数据流 | records_seen | 50036 | ~40 rec/sec, 持续 |
+| MQTT | connected | True | ✅ |
+| 穿桥事件 | events_today / events_total | 0 / 0 | 自然等待 |
+| Approach | approach_total | 0 | 1.5km 内无船 |
+| Capture ARM | armed_total / failed / dropped | 0 / 0 / 0 | 等待事件 |
+| captures/ready/ | 激活后新文件 | 0 | 全部 mtime < 13:42 |
+
+### Cycle 27 动作
+1. 核验 `bridge-ctl health / status / capture / approach` 全部可用，输出符合预期
+2. 核验 `verify_gate6.sh` → "等待中: 激活后尚无新 north 抓拍" (符合预期)
+3. state.md 本节加 Cycle 27 状态表
+4. verify-guide.md 顶部加 §0 "一屏速查" (3 行命令)
+5. 桥端 commit: `docs(goal): capture-quality cycle 27 — quick-check cheat sheet + 14:04 snapshot`
+
+### 用户后续操作
+- 任何时候粘贴 `bash verify_gate6.sh` 即可知 Gate 6 状态
+- 详见 `docs/verify-guide.md`（已含完整检查入口）
