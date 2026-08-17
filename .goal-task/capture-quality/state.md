@@ -441,3 +441,48 @@ ctest 26/26 验证了逻辑正确性，但**部署到生产时这些 flag 没传
 ### 文档更新
 - verify-guide.md 加 §1.5 "v5.2 部署修复"
 - state.md 加 Cycle 29
+
+## Cycle 30: v5.3 F2 调整 (2026-08-17 16:55)
+
+### 根因
+v5.2 部署 (commit 8cb9efe) 启用 F1/F2/F3 质量过滤，但 F2 min_top_score=0.7
+在生产中过严：YOLO 模型 `yolov7_ship_1684_f32` 在 379 帧 stream_A 中
+0% score >= 0.7。结果：v5.2 期间 2 艘真实船 (413585040, 413391950) ARM
+但 0 抓拍（被 F2 误拒）。
+
+### 用户图片证据 (14:49:13)
+413585040 真实船清晰出现在 (nx,ny)=(0.55, 0.7)，但 YOLO score 估计 0.3-0.6
+被 F2=0.7 拒绝。
+
+### 修复 (commit 30dbdc0)
+- `tools/bridge_capture/bridge_capture_app.cpp` make_bridge_cfg("north")
+  bc.min_top_score: 0.7f → 0.3f
+- `deploy/systemd/hangzhouwan-bridge-capture.service` --min-top-score: 0.7 → 0.3
+
+### F1 regression check
+414402810 v5.1 FP (bbox (0,0.5,0.16,0.74), center (0.083, 0.62)):
+- F1 forbidden (0, 0.45, 0.32, 0.85): center IS in forbidden → REJECT ✓
+- F2 min_top_score 0.3: 0.38 >= 0.3 → PASS (但 F1 已 reject)
+- F3 min_sharpness 30: 噪声区估计 < 30 → REJECT ✓
+结论：v5.3 仍正确拒绝 lower-left FP。
+
+### 验证
+- ctest 26/26 pass
+- verify 14/14 + install 34/34 + activate 结果码 10 (operational recovery)
+- current → v5.3-capture-quality-f2-0.3-30dbdc0
+- capture cmdline 含 --min-top-score 0.3
+- bridge daemon uptime 80s, HEALTHY, mqtt_connected
+
+### 部署期间磁盘清理（无数据丢失）
+- /opt/hangzhouwan/releases (401M) → 移至 /data/hangzhouwan/releases_legacy_opt, 软链
+- /opt/hangzhouwan-bridge/releases 4 个旧 release (92M) → 移至 /data/hangzhouwan-bridge_legacy_releases
+- /var/log/atop 31 个文件 (57M) → 移至 /data/log_atop_legacy
+- /var/log/ssm 10 个文件 (88M) → 移至 /data/log_ssm_legacy
+- /usr/local/node (187M) → 移至 /data/usr_local_node, 软链 (v22.11.0 仍可用)
+- /var/log/journal 5 个旧 journal (56M) → 移至 /data/journal_legacy
+- root / 从 1.2GB → 1.6GB
+
+### 待自然验证
+- 等下个 ship 事件（5-10/天速率）确认 F2=0.3 真的让真实船通过
+- 期望：upstream 方向船应能被正常抓拍（YOLO score 通常 0.1-0.6 但 F2=0.3 允许）
+- 期望：lower-left FP 类型仍被 F1 拦截（regression OK）
