@@ -1,0 +1,152 @@
+# 状态：抓拍图片质量修复（模糊帧 + 桥墩误检 + 置信度地板）
+
+## Active truth (cycle 1, 2026-08-17 — Loop 1+2+3 完成, 6/6 gate 5/6 实测, 1/6 监测中)
+
+### 桥端
+- repo: /data/hangzhouwan-bridge
+- HEAD: 14c23e2 (docs)
+- 最新代码: a8b4db5 (test:bridge: E2E 2-ship fixture)
+- current: v0.5-capture-rejects-2f04520 (commit 2f04520, capture_consecutive_rejects 告警 + capture_stale_seconds)
+- previous: 0.4.0-4c8ac4d
+- **本次不改动**（capture 质量参数微调仅限 capture 端）
+- pytest 91 + 8 (capture_consecutive_rejects) = 99/99 pass（capture-reliability 终态）
+
+### 抓拍端
+- repo: /home/linaro/hangzhouwan
+- HEAD: 4a25582 (test: capture_min_top_score)
+- current: v5.1-capture-quality-4a25582 (含 a315143 + 4a25582, 锐度+forbidden+min_top_score + north 专属配置)
+- previous: v4-ship-type-d5988db
+- release root: /data/hangzhouwan/releases/
+- deploy tools: tools/release/{build,verify,activate}_release.sh
+- ctest 21 + 2 (recovery) = 23/23 pass（capture-reliability 终态）
+
+### 关键证据
+- 模糊帧：`/data/hangzhouwan/bridge/captures/ready/north_413535370_t0_19700128173019_4a5577ce_f1_box.jpg`
+  + `north_413535370_t0_19700128173023_4a5577ce_f0_box.jpg`（候选评分 Top-N 选到了运动/压缩模糊帧）
+- 误检：`/data/hangzhouwan/bridge/captures/ready/north_413581510_..._9577279f_f[0-4]_box.jpg`
+  + `..._a4afbefa_f[0-4]_box.jpg`（左下角 ny<0.55 区域，桥墩/防撞设施反射，5 帧连发）
+
+### 既有可复用实现
+- `CaptureRoi::point_in_forbidden` 已存在（`/home/linaro/hangzhouwan/src/capture/capture_core.cpp:47`）
+- `BridgeCaptureConfig` 已有 `min_vertical_position=0.45f` / `min_displacement=3.0f` /
+  `conf=0.1f` (NMS pre-filter) / `min_consecutive_detections=3` / `disable_motion_filter=false`
+- `tools/bridge_capture/bridge_capture_app.cpp` 已有 `--conf` / `--min-vertical` / `--min-disp` / `--min-consecutive` CLI
+
+## 6 个 gate 设计
+
+| # | Gate | 验证证据 |
+|---|---|---|
+| 1 | `compute_frame_sharpness` 纯色图→0、棋盘→>>30、模糊后显著下降 | test_capture_frame_sharpness |
+| 2 | `point_in_forbidden` 既有逻辑正确覆盖 `(0.0,0.45,0.32,0.85)` | test_capture_forbidden_region |
+| 3 | `min_top_score` 0.7 地板：score<0.7 的 best_det 不计为检测（不 ++consecutive_count、不入候选窗口） | test_capture_min_top_score |
+| 4 | 既有 21 个 ctest 在 `min_sharpness=0.0f & min_top_score=0.0f` 下行为不变 | ctest 23/23 → 默认值关闭路径 |
+| 5 | bridge 端 v0.5 不动，pytest 99/99 仍 pass | bridge 端仅复用既有 capture_consecutive_rejects 告警 |
+| 6 | 部署后 1 次 north 真流量抓拍：fN_box.jpg 全部 `score≥0.7` 且不在 `(nx<0.32, ny<0.85, ny<0.55)` 区域，模糊帧不入 `ready/` | 生产 logs + 抽样 box 框坐标与 score |
+
+## 实施路线（4 loop）
+
+### Loop 1: Sharpness filter + Forbidden region（合并）
+- capture_core.h/cpp：新增 `compute_frame_sharpness` (Sobel 3×3, 8×Gx²+Gy² 求平均)；
+  `BridgeCaptureConfig::min_sharpness=30.0f`；`FrameCand::sharpness=0.0f`
+- capture_engine.cpp::run_session：候选评分循环里 `fc.sharpness` 填入 + `<min_sharpness` 跳过；
+  Top-N 加权 `score * (1 + log1p(max(0, sharpness-30)/30))`
+- bridge_capture_app.cpp：north 写入 `forbidden_regions={{0.0,0.45,0.32,0.85}}` +
+  `min_vertical_position=0.55f`；新增 `--forbidden-region x1,y1,x2,y2` + `--min-sharpness F`
+- ctest：test_capture_frame_sharpness + test_capture_forbidden_region
+- ctest 25/25（既有 23 + 新 2）
+
+### Loop 2: min_top_score 置信度地板
+- capture_core.h：`BridgeCaptureConfig::min_top_score=0.7f`（与 min_sharpness 同区域并列）
+- capture_engine.cpp::run_session：选 best_det 之后、consecutive_count++ 之前
+  加 `if (best_det->score < bc->min_top_score) { vf.release(); continue; }`
+  （debug 日志格式 `DBG | low_conf: score=%.3f < min_top_score=%.3f`）
+- bridge_capture_app.cpp：north 写入 `min_top_score=0.7f`；south 维持 0.0f（默认关闭）；
+  新增 CLI `--min-top-score F`
+- ctest：test_capture_min_top_score
+- ctest 26/26
+
+### Loop 3: 部署 + smoke + 真流量抓拍
+- capture release v5.1-capture-quality → tools/release/{build,verify,activate}_release.sh
+- activate `--operational-recovery`（南侧 RTSP 仍断，复用 capture-reliability 同模式）
+- 60s smoke（result code 预期 10/0）+ systemctl status hangzhouwan-bridge
+- 等待 ≥1 次 north 真实抓拍 → `bridge/captures/ready/`：
+  - box 坐标全部 `nx ≥ 0.32`（不在 forbidden 左下角）
+  - box 中心 `ny ≥ 0.55`
+  - Detection score ≥ 0.7
+  - 模糊帧不进入 ready/
+
+### Loop 4: 评审 + lessons
+- 3 reviewer 独立 read-only 扫描：
+  - 评审 1：sharpness 实现正确性 + Sobel 边界
+  - 评审 2：min_top_score 放置点 + 误伤风险
+  - 评审 3：north 专属配置 + 部署兼容性
+- lessons.md 累积 reusable rules（锐度判据、置信度地板的 NMS 边界）
+
+## 兼容性 / 风险控制
+
+- `min_sharpness=0.0f` / `min_top_score=0.0f` 默认值关闭新过滤（向后兼容旧 ctest + 旧运行配置）
+- `forbidden_regions` 默认空；`min_vertical_position` 默认 0.45f（保持既有行为）
+- bridge 端代码 0 改动
+- YOLOv7 bmodel / 视频流源 / ROI 校准 (P5) / south 桥 全部不动
+- NMS pre-filter conf 维持 0.1f（不抬高，避免远/小目标整批丢失）
+
+## Active truth 索引
+
+- 现状：`/data/hangzhouwan-bridge/.goal-task/capture-quality/state.md` (本文件)
+- 设计：`/data/hangzhouwan-bridge/.goal-task/capture-quality/design.md`
+- TODO：`/data/hangzhouwan-bridge/.goal-task/capture-quality/todo.md`
+- 评审：`/data/hangzhouwan-bridge/.goal-task/capture-quality/reviews/`（loop 4 评审前创建）
+- 教训：`/data/hangzhouwan-bridge/.goal-task/capture-quality/lessons.md`
+- 上游基线：`/data/hangzhouwan-bridge/.goal-task/capture-reliability/`（state machine 自愈 + 告警 + E2E，6/6 gates pass）
+
+## 下一动作
+
+开始 Loop 1：实现 `compute_frame_sharpness` + forbidden region + vertical 调整，预期 ctest 25/25。
+
+
+## Loop 完成记录
+
+### Loop 1 ✅: Sharpness + Forbidden
+- capture_core.h/cpp：`compute_frame_sharpness` (Sobel 3×3) + `min_sharpness=30.0f` 字段
+- capture_engine.h：`BridgeCaptureConfig` 加 `min_sharpness=0.0f` + `min_top_score=0.0f` (Loop 2 占位)
+- capture_engine.cpp：FrameCand.sharpness 字段 + 锐度剔除 + Top-N 加权 + min_top_score F2 注入
+- bridge_capture_app.cpp：north 写入 forbidden + min_vertical=0.55 + 3 个新 CLI
+- ctest 25/25 pass（新 2 + 既有 23）
+- commit a315143 "feat(capture): sharpness filter + forbidden region + min_top_score 字段"
+
+### Loop 2 ✅: min_top_score 单测
+- test_capture_min_top_score.cpp：5 case（默认 0.0f / 0.7f 阈值 / disable bypass / 严格 ≥ / 与 F1 正交）
+- ctest 26/26 pass
+- commit 4a25582 "test(capture): capture_min_top_score 单测"
+
+### Loop 3 ✅: 部署 v5.1-capture-quality
+- build_release.sh → v5.1-capture-quality-4a25582 ✅
+- verify_release.sh → 14/14 通过 ✅
+- activate_release.sh --operational-recovery → 结果码 10 (与 capture-reliability 同模式) ✅
+  - 预检 46/46 通过
+  - 60s smoke 通过
+  - PID 3121646 来自 v5.1-capture-quality-4a25582
+- /opt/hangzhouwan/current -> v5.1-capture-quality-4a25582
+- UDS socket /run/hangzhouwan/bridge-capture.sock 已创建
+- **gate 6 (真流量抓拍) 监测中**：当前 captures/ready 无新文件（最后一次 11:59 早于激活时间 13:42），
+  桥端 ARM 频率约 5-10 次/天，下次 ship approach 事件触发时验证 score ≥ 0.7 + nx ≥ 0.32 + ny ≥ 0.55
+
+### Loop 4 (下一步): 3 reviewer 评审 + lessons 累积
+
+## Gate 进度
+
+| # | Gate | 状态 | 验证证据 |
+|---|---|---|---|
+| 1 | compute_frame_sharpness 单测 | ✅ | test_capture_frame_sharpness 5/5 case (solid=0, checker>>30, blur drop 48%, weak<30, 3x3=0) |
+| 2 | point_in_forbidden 覆盖 (0,0.45,0.32,0.85) | ✅ | test_capture_forbidden_region 5/5 case |
+| 3 | min_top_score 0.7 地板 | ✅ | test_capture_min_top_score 5/5 case (默认关闭/阈值/disable/严格≥/正交) |
+| 4 | 既有 21 个 ctest 行为不变 | ✅ | ctest 26/26 既有 23 全过 (default 0.0f 关闭路径) |
+| 5 | 桥端 pytest 99/99 不动 | ✅ | 桥端代码 0 改动（v0.5-capture-rejects-2f04520 沿用） |
+| 6 | ≥1 次 north 真流量抓拍验证 | ⏳ 监测中 | release 已激活，PID 核验通过，等待下次 ship approach |
+
+[██████████████████░░] 83% (5/6 gates 实测 + 1 监测)
+
+## 当前活动跟踪
+- capture 端: v5.1-capture-quality-4a25582 已激活，bridge_capture_app PID 3121646
+- 桥端: v0.5-capture-rejects-2f04520 沿用（无改动）
+- 目标: 等下次 ship approach 事件 → 验证 gate 6 → 标记完成
