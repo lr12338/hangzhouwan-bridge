@@ -62,6 +62,46 @@ dropped_total(丢弃)= 0
 | **抓拍端 UDS** | `/run/hangzhouwan/bridge-capture.sock` | 抓拍进程状态 |
 | **桥端日志** | `/data/hangzhouwan/bridge/logs/bridge/{crossings,alerts}-YYYYMMDD.jsonl` | 跨越事件 + 告警 |
 | **验证脚本** | `.goal-task/capture-quality/scripts/verify_gate6.sh` | 自动化检测新抓拍 |
+| **Capture 二进制** | `/opt/hangzhouwan/current/bin/bridge_capture_app` (v5.2+) | cmdline 必须含 F1/F2/F3 flags |
+| **Capture systemd unit** | `/etc/systemd/system/hangzhouwan-bridge-capture.service` | ExecStart 含 --min-top-score / --forbidden-region / --min-sharpness |
+
+## 1.5 v5.2 部署修复 (2026-08-17 14:30)
+
+### 背景
+v5.1 部署存在 GAP：ctest 26/26 验证 F1/F2/F3 逻辑正确，但 capture 进程 cmdline
+缺少 --min-top-score / --forbidden-region / --min-sharpness，导致 414402810
+(2026-08-17 14:21) 抓拍出现 3 帧 FALSE POSITIVE (score 0.38-0.39, bbox 在 forbidden 区域)。
+
+### 修复 (v5.2-capture-quality-deploy-8cb9efe)
+1. **代码层**: `tools/bridge_capture/bridge_capture_app.cpp` make_bridge_cfg("north")
+   写入 capture-quality 全套默认（min_vertical 0.55 + min_sharpness 30 +
+   min_top_score 0.7 + roi.forbidden {{0,0.45,0.32,0.85}}）。
+2. **systemd unit**: `deploy/systemd/hangzhouwan-bridge-capture.service` ExecStart
+   显式加 CLI flags（defense-in-depth，即使代码层默认被改也仍生效）。
+3. **CLI 覆盖语义不变**: main() 中 `if (min_X < 0.0f) cfg.north.X = default`
+   模式仍允许运维通过 --min-top-score 等 flag 覆盖。
+
+### 验证命令
+
+```bash
+# 1. 确认 cmdline 含 F1/F2/F3 flags
+CAPTURE_PID=$(pgrep -f bridge_capture_app)
+cat /proc $CAPTURE_PID /cmdline | tr '\0' ' ' | grep -E 'min-top-score|forbidden-region|min-sharpness'
+# 期望 3 个 flag 都在
+
+# 2. 确认 systemd unit 已更新
+systemctl cat hangzhouwan-bridge-capture | grep -E 'min-top-score|forbidden-region|min-sharpness'
+# 期望 3 个 flag 都在
+
+# 3. 确认 release 版本
+readlink /opt/hangzhouwan/current
+# 期望: /data/hangzhouwan/releases/v5.2-capture-quality-deploy-8cb9efe
+```
+
+### FP 重演回归
+v5.1 的 3 个 FP 帧 (north_414402810_t0_1970012822111*_3f33262f_*.jpg) 保留在
+captures/ready/ 作为 evidence。修复后下一个 ship 事件如再次出现类似 bbox + 0.38 score，
+应被三个 filter 之一拒绝（不应写入 ready/）。
 
 ## 2. 一行检查命令
 

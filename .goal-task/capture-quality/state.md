@@ -390,3 +390,54 @@ ctest 26/26 验证了逻辑正确性，但**部署到生产时这些 flag 没传
 - 等待用户决策：(a) 升级 systemd unit + 重新激活，或 (b) 修改 make_bridge_cfg 默认值
 - 修复后重新等待 ship approach 事件验证
 - 修复前这 3 个文件应被人工标注为 FP 案例（已写 state.md 但保留 6 个文件作为 evidence）
+
+## Cycle 29: v5.2 部署修复 (2026-08-17 14:30-14:32)
+
+### 修复内容
+
+**Code (commit 8cb9efe)**:
+- `tools/bridge_capture/bridge_capture_app.cpp`:
+  `make_bridge_cfg("north")` 写入 capture-quality 全套默认：
+  - min_vertical_position = 0.55
+  - min_sharpness = 30
+  - min_top_score = 0.7
+  - roi.forbidden = {{0, 0.45, 0.32, 0.85}}
+- `deploy/systemd/hangzhouwan-bridge-capture.service`:
+  ExecStart 加 CLI flags (defense-in-depth)
+
+**Release (v5.2-capture-quality-deploy-8cb9efe)**:
+- build: 2026-08-17 14:30
+- verify: 14/14 通过
+- install: 34/34 预检通过
+- activate: 结果码 10 (operational recovery, north 流可用, south 降级)
+- previous: v5.1-capture-quality-4a25582
+- current: v5.2-capture-quality-deploy-8cb9efe
+
+### 验证 (14:32)
+
+| 项 | 实测 | 期望 |
+|---|---|---|
+| readlink /opt/hangzhouwan/current | v5.2-capture-quality-deploy-8cb9efe | ✅ |
+| capture 进程 PID | 3129669 | ✅ |
+| capture cmdline 含 --min-top-score 0.7 | YES | ✅ |
+| capture cmdline 含 --forbidden-region 0,0.45,0.32,0.85 | YES | ✅ |
+| capture cmdline 含 --min-sharpness 30 | YES | ✅ |
+| bridge daemon uptime | 84s (restarted) | ✅ |
+| bridge daemon status | HEALTHY, mqtt_connected | ✅ |
+| capture subsystem | worker_alive=True, socket_available=True | ✅ |
+| ctest 26/26 | 全部通过 (build 后) | ✅ |
+
+### 当前状态
+
+- 修复已部署，运行时 3 个 filter flags 全部 ACTIVE
+- 下次 ship approach 事件 → ARM → capture 触发 → F1/F2/F3 将拒绝 FP 类似 414402810 的
+  score 0.38 / bbox 在 (0, 0.45, 0.32, 0.85) 的情况
+- 真正的"非 FP" ship 才应被写入 captures/ready/
+
+### 仍需验证
+- 等下一个 ship 事件 (5-10/天速率) 验证 F1/F2/F3 在生产中真的拒绝 FP
+- 此前 v5.1 3 个 FP 文件保留作为 regression evidence
+
+### 文档更新
+- verify-guide.md 加 §1.5 "v5.2 部署修复"
+- state.md 加 Cycle 29
