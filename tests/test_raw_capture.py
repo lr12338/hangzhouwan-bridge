@@ -339,6 +339,41 @@ class TestRawCaptureClient:
         finally:
             c.stop()
 
+    def test_ffmpeg_success_but_disk_full_increments_failed(self, monkeypatch, tmp_path):
+        # 覆盖 reviewer-1 14/14 错误矩阵的最后一项：os.stat(out_path) 抛 OSError
+        # 现实场景：ffmpeg 退 0 但文件被删 / fs read-only / ENOSPC / EIO
+        monkeypatch.setenv("CAPTURE_NORTH_URL", "rtsp://example/north")
+        monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/ffmpeg")
+        out_dir = tmp_path / "captures" / "raw"
+        out_dir.mkdir(parents=True)
+
+        def _fake_ffmpeg_silent(cmd, timeout=None, capture_output=True, check=False):
+            # ffmpeg "成功" 但没写文件 (模拟 silent failure)
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
+
+        monkeypatch.setattr("subprocess.run", _fake_ffmpeg_silent)
+        # mock os.stat 对 _raw.* 文件抛 OSError(ENOSPC=28, "No space left on device")
+        import os as _os
+        _real_stat = _os.stat
+        def _stat_full(path, *a, **kw):
+            if "_raw." in str(path):
+                raise OSError(28, "No space left on device")
+            return _real_stat(path, *a, **kw)
+        monkeypatch.setattr("os.stat", _stat_full)
+
+        c = self._new(capture_dir=str(tmp_path / "captures"), timeout_sec=2.0)
+        c.start()
+        try:
+            c.on_arm_accepted("north", "123456789", 1700000000000, "sid_aaaabbbb")
+            ok = _wait_for(lambda: c.stats()["raw_capture_failed"] >= 1, timeout=3.0)
+            assert ok, f"expected failed (disk full), got {c.stats()}"
+            assert "output stat" in c.stats()["raw_capture_last_error"], \
+                f"expected 'output stat' in last_error, got {c.stats()['raw_capture_last_error']!r}"
+            # 不应记为 success
+            assert c.stats()["raw_capture_success"] == 0
+        finally:
+            c.stop()
+
     def test_env_fallback_when_process_env_empty(self, monkeypatch, tmp_path):
         # 模拟：process env 没有 CAPTURE_NORTH_URL；bridge-capture.env 兜底
         monkeypatch.delenv("CAPTURE_NORTH_URL", raising=False)
