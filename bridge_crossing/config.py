@@ -75,6 +75,18 @@ DEFAULT_CAPTURE = {
     "timeout_sec": 3,
 }
 
+DEFAULT_RAW_CAPTURE = {
+    "enabled": False,
+    "output_format": "png",  # png | jpg
+    "jpeg_quality": 95,      # 仅 output_format=jpg
+    "timeout_sec": 5.0,
+    "queue_size": 8,
+    "north_url_env": "CAPTURE_NORTH_URL",
+    "south_url_env": "CAPTURE_SOUTH_URL",
+    "capture_dir": "/data/hangzhouwan/bridge/captures",
+    "raw_subdir": "raw",
+}
+
 DEFAULT_APPROACH = {
     "enabled": True,
     "north": {
@@ -293,6 +305,43 @@ class CaptureConfig:
 
 
 @dataclass
+class RawCaptureConfig:
+    """原始参考帧 (raw capture) 配置：与 YAML `raw_capture:` 段一一对应。
+
+    Loop 1 新增。`enabled=False` 是默认值，operator 在 bridge.yaml
+    显式打开 `raw_capture.enabled: true` 后，``RawCaptureClient`` 才会
+    启动 ffmpeg worker。生产部署通常在 ``/etc/hangzhouwan/bridge.yaml`` 中
+    与 ``capture.enabled`` 一起翻为 true。
+    """
+
+    enabled: bool = False
+    output_format: str = "png"
+    jpeg_quality: int = 95
+    timeout_sec: float = 5.0
+    queue_size: int = 8
+    north_url_env: str = "CAPTURE_NORTH_URL"
+    south_url_env: str = "CAPTURE_SOUTH_URL"
+    capture_dir: str = "/data/hangzhouwan/bridge/captures"
+    raw_subdir: str = "raw"
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "RawCaptureConfig":
+        merged = dict(DEFAULT_RAW_CAPTURE)
+        merged.update(d or {})
+        return cls(
+            enabled=bool(merged.get("enabled", False)),
+            output_format=str(merged.get("output_format", "png")),
+            jpeg_quality=int(merged.get("jpeg_quality", 95)),
+            timeout_sec=float(merged.get("timeout_sec", 5.0)),
+            queue_size=int(merged.get("queue_size", 8)),
+            north_url_env=str(merged.get("north_url_env", "CAPTURE_NORTH_URL")),
+            south_url_env=str(merged.get("south_url_env", "CAPTURE_SOUTH_URL")),
+            capture_dir=str(merged.get("capture_dir", "/data/hangzhouwan/bridge/captures")),
+            raw_subdir=str(merged.get("raw_subdir", "raw")),
+        )
+
+
+@dataclass
 class BridgeCrossingConfig:
     environment: str = "development"
     log_level: str = "INFO"
@@ -307,6 +356,7 @@ class BridgeCrossingConfig:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     approach: ApproachConfig = field(default_factory=lambda: ApproachConfig.from_dict({}))
     capture: CaptureConfig = field(default_factory=CaptureConfig)
+    raw_capture: RawCaptureConfig = field(default_factory=RawCaptureConfig)
     config_path: Optional[str] = None
     config_source: str = "yaml"  # "yaml" | "env"
 
@@ -331,6 +381,7 @@ class BridgeCrossingConfig:
             daemon=DaemonConfig.from_dict(d.get("daemon", {})),
             approach=ApproachConfig.from_dict(d.get("approach", {})),
             capture=CaptureConfig.from_dict(d.get("capture", {})),
+            raw_capture=RawCaptureConfig.from_dict(d.get("raw_capture", {})),
             config_path=path,
         )
 
@@ -367,6 +418,10 @@ class BridgeCrossingConfig:
         if env.get("BRIDGE_CONTROL_SOCKET"): self.control.socket_path = env["BRIDGE_CONTROL_SOCKET"]
         if env.get("BRIDGE_CAPTURE_SOCKET"): self.capture.socket_path = env["BRIDGE_CAPTURE_SOCKET"]
         if env.get("BRIDGE_CAPTURE_DISABLED", "").lower() in ("1", "true", "yes"): self.capture.enabled = False
+        if env.get("BRIDGE_RAW_CAPTURE_ENABLED", "").lower() in ("1", "true", "yes"):
+            self.raw_capture.enabled = True
+        if env.get("BRIDGE_RAW_CAPTURE_DISABLED", "").lower() in ("1", "true", "yes"):
+            self.raw_capture.enabled = False
         if env.get("BRIDGE_CONTROL_DISABLED", "").lower() in ("1", "true", "yes"):
             self.control.enabled = False
         if env.get("BRIDGE_ALERTS_DISABLED", "").lower() in ("1", "true", "yes"):

@@ -27,6 +27,7 @@ from .config import BridgeCrossingConfig
 from .control import ControlServer
 from .approach import ApproachDetector
 from .capture_trigger import CaptureTriggerClient
+from .raw_capture import RawCaptureClient, RawCaptureConfig
 from .detector import CrossingDetector
 from .models import ApproachEvent
 from .persistence import CrossingStore, JsonlRollingStore
@@ -60,6 +61,20 @@ class DaemonContext:
         self._approach_total = 0
         self._approach_recent: deque = deque(maxlen=50)
         self.capture_trigger: Optional[CaptureTriggerClient] = None
+        # raw_capture 始终实例化（即使 enabled=False），让 stats/health RPC 一致
+        self.raw_capture: Optional[RawCaptureClient] = RawCaptureClient(
+            RawCaptureConfig(
+                enabled=bool(self.config.raw_capture.enabled),
+                output_format=self.config.raw_capture.output_format,
+                jpeg_quality=self.config.raw_capture.jpeg_quality,
+                timeout_sec=self.config.raw_capture.timeout_sec,
+                queue_size=self.config.raw_capture.queue_size,
+                north_url_env=self.config.raw_capture.north_url_env,
+                south_url_env=self.config.raw_capture.south_url_env,
+                capture_dir=self.config.raw_capture.capture_dir,
+                raw_subdir=self.config.raw_capture.raw_subdir,
+            )
+        )
 
     # ---- 生命周期 ----
     def install_signal_handlers(self) -> None:
@@ -137,6 +152,14 @@ class DaemonContext:
             )
             _LOG.info("capture trigger enabled -> %s", self.config.capture.socket_path)
 
+        # raw_capture 启动 worker（__init__ 已实例化）
+        if self.raw_capture is not None and self.config.raw_capture.enabled:
+            self.raw_capture.start()
+        elif self.raw_capture is not None:
+            _LOG.info("raw_capture disabled (config.raw_capture.enabled=false)")
+
+        # raw_capture 启动推迟到 run() 中（保留 __init__ 纯净：实例化即可，不启 worker）
+
         # 周期统计日志
         self._stats_thread = threading.Thread(
             target=self._stats_loop, name="bridge-stats-loop", daemon=True
@@ -159,6 +182,11 @@ class DaemonContext:
                 self.capture_trigger.stop()
             except Exception as e:
                 _LOG.warning("capture trigger stop failed: %s", e)
+        if self.raw_capture is not None:
+            try:
+                self.raw_capture.stop()
+            except Exception as e:
+                _LOG.warning("raw_capture stop failed: %s", e)
         if self.service is not None:
             self.service.stop()
         if self.control is not None:
@@ -212,6 +240,21 @@ class DaemonContext:
                 self.capture_trigger.on_approach(event)
             except Exception as e:
                 _LOG.warning("capture trigger on_approach failed: %s", e)
+        # raw_capture 监听 ARM accepted；本调用仅入队，不阻塞 AIS
+        if self.raw_capture is not None:
+            try:
+                session_id = str(getattr(event, "event_id", "") or "")
+                # 回退用 mmsi+ts 拼一个稳定 id，便于审计时回查
+                if not session_id:
+                    session_id = f"{event.mmsi}:{int(event.trigger_ts_ms)}"
+                self.raw_capture.on_arm_accepted(
+                    bridge=event.bridge,
+                    mmsi=event.mmsi,
+                    ts_ms=int(event.trigger_ts_ms),
+                    session_id=session_id,
+                )
+            except Exception as e:
+                _LOG.warning("raw_capture on_arm_accepted failed: %s", e)
 
     def _on_source_status(self, status: dict) -> None:
         self._mqtt_connected = bool(status.get("connected"))
@@ -243,6 +286,7 @@ class DaemonContext:
                 "capture_trigger_success": (self.capture_trigger.stats()["armed_total"] if self.capture_trigger else 0),
                 "capture_trigger_failed": (self.capture_trigger.stats()["failed_total"] if self.capture_trigger else 0),
                 "capture_socket_available": os.path.exists(self.config.capture.socket_path) if self.config.capture.enabled else False,
+                "raw_capture": self.raw_capture.stats() if self.raw_capture else {"enabled": False},
                 "detector_states": self.service.detector.state_count() if self.service else 0,
                 "config_source": self.config.config_source,
                 "control_socket": self.config.control.socket_path if self.config.control.enabled else None,
@@ -288,9 +332,35 @@ class DaemonContext:
 
         c.set_handler("approach", approach)
         def capture(req: dict) -> dict:
+            out: dict = {}
             if self.capture_trigger is not None:
-                return self.capture_trigger.stats()
-            return {"enabled": False}
+                out.update(self.capture_trigger.stats())
+            else:
+                out["enabled"] = False
+            if self.raw_capture is not None:
+                rc = self.raw_capture.stats()
+                # 顶层暴露 raw_capture_total/success/failed/dropped 便于 bridge-ctl capture --json
+                for k, v in rc.items():
+                    if k.startswith("raw_capture_") or k in (
+                        "enabled", "output_format", "queue_size",
+                        "ffmpeg_available", "north_url_set", "south_url_set",
+                    ):
+                        # 顶层字段用 raw_capture_* 前缀避免与 capture_trigger 字段重名
+                        if k.startswith("raw_capture_"):
+                            out[k] = v
+                out["raw_capture_config"] = {
+                    "enabled": rc.get("enabled"),
+                    "ffmpeg_available": rc.get("ffmpeg_available"),
+                    "output_format": rc.get("output_format"),
+                    "queue_size": rc.get("queue_size"),
+                    "last_path": rc.get("raw_capture_last_path"),
+                    "last_error": rc.get("raw_capture_last_error"),
+                    "last_success_age_sec": rc.get("raw_capture_last_success_age_sec"),
+                    "last_arm_accepted_age_sec": rc.get("raw_capture_last_arm_accepted_age_sec"),
+                    "north_url_set": rc.get("north_url_set"),
+                    "south_url_set": rc.get("south_url_set"),
+                }
+            return out
 
         c.set_handler("capture", capture)
         c.set_handler("reload", reload)

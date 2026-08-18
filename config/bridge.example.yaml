@@ -76,6 +76,20 @@ capture:
   socket_path: /run/hangzhouwan/bridge-capture.sock
   timeout_sec: 3
 
+# 原始参考帧 (RawCaptureClient -> ffmpeg 拉 RTSP 一帧到 captures/raw/)
+# 默认关闭；Loop 5 部署新 release 时由 operator 显式打开。
+# 设计文档见 docs/CAPTURE_QUALITY.md。
+raw_capture:
+  enabled: false
+  output_format: png          # png | jpg
+  jpeg_quality: 95            # 仅 output_format=jpg 生效（1..100）
+  timeout_sec: 5.0
+  queue_size: 8
+  north_url_env: CAPTURE_NORTH_URL
+  south_url_env: CAPTURE_SOUTH_URL
+  capture_dir: /data/hangzhouwan/bridge/captures
+  raw_subdir: raw
+
 # 桥坐标 (lon, lat)
 bridges:
   north:
