@@ -363,7 +363,12 @@ class RawCaptureClient:
         cmd = [
             self._ffmpeg_path or "ffmpeg",
             "-loglevel", "error",
-            "-rtsp_transport", "tcp",
+        ]
+        # 仅 rtsp:// 才需要 -rtsp_transport (sophon/老 ffmpeg 不识别该 flag，会 rc=1)
+        # file:// / http:// / 本地路径等其它 scheme 走默认即可。
+        if url.lower().startswith("rtsp://"):
+            cmd += ["-rtsp_transport", "tcp"]
+        cmd += [
             "-i", url,
             "-frames:v", "1",
             "-y", out_path,
