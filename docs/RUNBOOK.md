@@ -326,6 +326,97 @@ bridge-ctl preflight
 
 检查：配置文件可加载 / broker TCP 可达 / 输出目录可写 / socket 目录存在。
 
+## raw_capture 部署 (v0.6+)
+
+> ARM 接受时用 ffmpeg 重拉 RTSP 一帧到 `captures/raw/{...}_raw.png`（原始参考轨，不进 ready/）。
+> 详见 [CAPTURE_QUALITY.md](CAPTURE_QUALITY.md) §4 (raw_capture 并行参考轨)。
+> **operator 注意**: 所有 `tools/release/*raw_capture*.sh` 在 dev box (`/data/hangzhouwan-bridge`) 跑；不在 release 内（runtime 只装 bridge_crossing/）。
+
+### 0) 部署前 (只读自检)
+
+```bash
+cd /data/hangzhouwan-bridge
+
+# 1) release + symlink + service readiness
+./tools/release/preflight_raw_capture.sh
+
+# 2) ffmpeg rtsp:// protocol 支持探测 (生产镜像常缺)
+./tools/release/check_ffmpeg_rtsp.sh
+# 期望:
+#   ok=2+ warn=0-3 fail=0
+#   PROBE PASS → 可继续
+#   PROBE WARN → live ARM smoke 不可用但 fixture OK；先修 ffmpeg (apt pin / libavformat / gstreamer)
+#   PROBE FAIL → 缺 ffmpeg；先装
+```
+
+### 1) 部署 (激活 + restart)
+
+```bash
+cd /data/hangzhouwan-bridge
+./tools/release/deploy_raw_capture.sh
+# 默认激活 v0.6-raw-capture-c5fef43 + restart hangzhouwan-bridge + 等 health=HEALTHY
+# 不翻 raw_capture.enabled (operator 手动做下一步)
+```
+
+### 2) 启用 (operator 手动)
+
+```bash
+# 在 /etc/hangzhouwan/bridge.yaml 加 raw_capture 段并翻 enabled=true
+sudo tee -a /etc/hangzhouwan/bridge.yaml >/dev/null <<'YAML'
+raw_capture:
+  enabled: true
+  output_format: png
+  jpeg_quality: 95
+  timeout_sec: 5.0
+  queue_size: 8
+  north_url_env: CAPTURE_NORTH_URL
+  south_url_env: CAPTURE_SOUTH_URL
+YAML
+sudo systemctl restart hangzhouwan-bridge
+bridge-ctl health
+# 期望: status=HEALTHY + 含 raw_capture 字段
+```
+
+### 3) 验证 (部署后 gate 审计)
+
+```bash
+cd /data/hangzhouwan-bridge
+./tools/release/verify_deploy.sh
+# 期望:
+#   ok=6-8 warn=0-2 fail=0
+#   8 段: current symlink / C++ symlink (Excludes) / service / health / capture --json / bridge.yaml / captures/raw/ / (可选 pytest)
+# 看 raw_capture_total / success / failed 三个计数
+
+# 等真实 ARM 触发后 (或人工 trigger)
+bridge-ctl capture --json | grep raw_capture_total
+# 期望: raw_capture_total >= 1 (live) 或 0 (fixture only)
+ls -lt /data/hangzhouwan/bridge/captures/raw/ | head -5
+```
+
+### 4) 关闭 / 回滚
+
+```bash
+# (a) 关闭 raw_capture 模块: 翻 enabled=false
+sudo sed -i 's/^  enabled: true$/  enabled: false/' /etc/hangzhouwan/bridge.yaml
+sudo systemctl restart hangzhouwan-bridge
+
+# (b) 回滚 release 到 v0.5
+sudo tools/release/activate_release.sh /opt/hangzhouwan-bridge/releases/v0.5-capture-rejects-2f04520
+sudo systemctl restart hangzhouwan-bridge
+bridge-ctl health
+# 期望: status=HEALTHY；capture RPC 不含 raw_capture_* 字段（v0.5 无此模块）
+```
+
+### 5) 故障排查速查
+
+| 症状 | 排查命令 | 修复 |
+|---|---|---|
+| `bridge-ctl capture --json` 无 `raw_capture_*` 字段 | `./tools/release/preflight_raw_capture.sh` | active release 不是 v0.6+；跑 deploy_raw_capture.sh |
+| raw_capture_failed 单调递增 | `./tools/release/check_ffmpeg_rtsp.sh` | ffmpeg 缺 rtsp://；修 ffmpeg (apt pin / libavformat / gstreamer) |
+| captures/raw/ 空 | `bridge-ctl events -n 5` 看有无 ARM | 无 ARM 触发；用 `bridge-ctl approach` 制造 fake event (调试用) |
+| `raw_capture: cannot create` warning | `ls -ld /data/hangzhouwan/bridge/captures` | capture_dir 不可写；改 `raw_capture.capture_dir` 或修目录权限 |
+| health 不含 `raw_capture` 字段 | `grep -A1 raw_capture /etc/hangzhouwan/bridge.yaml` | bridge.yaml 无 raw_capture 段；按上面 §2 加段 |
+
 ## 回滚
 
 ```bash
