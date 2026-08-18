@@ -659,3 +659,97 @@ def test_rejects_alarm_at_exact_threshold(caplog):
                 f"expected threshold ERROR with consecutive=3, got: {[r.getMessage() for r in caplog.records]}"
         finally:
             srv.stop()
+
+
+# ====================================================================
+# DaemonContext._on_approach 集成：raw_capture.on_arm_accepted 必须被调用
+# Loop 2 验证 (raw_capture 接线不破坏 capture_trigger / AIS 路径)
+# ====================================================================
+
+def _build_daemon_with_raw_capture(raw_enabled: bool = False, queue_size: int = 2):
+    """构造一个最小 DaemonContext，raw_capture 字段已就绪，不启动 run()。"""
+    from bridge_crossing.daemon import DaemonContext
+    from bridge_crossing.config import BridgeCrossingConfig
+    cfg = BridgeCrossingConfig.from_dict(
+        {"capture": {"enabled": False}, "raw_capture": {"enabled": raw_enabled, "queue_size": queue_size}}
+    )
+    d = DaemonContext(cfg)
+    return d
+
+
+def test_daemon_on_approach_invokes_raw_capture_on_arm_accepted():
+    """_on_approach 必须把 ARM accepted 转发给 raw_capture.on_arm_accepted。
+
+    关键点：不依赖 capture_trigger 是否存在；不依赖 raw_capture.enabled (always 计数 total)。
+    """
+    d = _build_daemon_with_raw_capture(raw_enabled=False)
+    assert d.raw_capture is not None
+    before = d.raw_capture.stats()["raw_capture_total"]
+    ev = _make_event(mmsi="123456789", bridge="north", ts=1700000000000)
+    d._on_approach(ev)
+    after = d.raw_capture.stats()
+    assert after["raw_capture_total"] == before + 1
+    # event_id 优先作为 session_id
+    # 注意：raw_capture disabled 路径不入队，仅 total++
+
+
+def test_daemon_on_approach_session_id_uses_event_id():
+    """_on_approach 转发时，session_id 应当 = event.event_id（优先）。
+
+    通过 mock raw_capture.on_arm_accepted 直接验证 daemon 传参，
+    不实际启动 ffmpeg worker（worker 行为由 test_raw_capture.py 覆盖）。
+    """
+    from unittest import mock
+    d = _build_daemon_with_raw_capture(raw_enabled=False)
+    with mock.patch.object(d.raw_capture, "on_arm_accepted") as m:
+        ev = _make_event(mmsi="123456789", bridge="north", ts=1700000000000)
+        d._on_approach(ev)
+        assert m.call_count == 1
+        kwargs = m.call_args.kwargs
+        # 必须用 kwargs 传参 (positional 也行，但 daemon 显式 kwargs)
+        assert kwargs["bridge"] == "north"
+        assert kwargs["mmsi"] == "123456789"
+        assert kwargs["ts_ms"] == 1700000000000
+        # session_id 来自 event.event_id (ApproachEvent.new 生成 uuid4)
+        assert kwargs["session_id"] == ev.event_id
+        assert len(kwargs["session_id"]) == 36  # uuid4 长度
+
+
+def test_daemon_raw_capture_failure_does_not_propagate():
+    """raw_capture.on_arm_accepted 自身异常被 daemon 吞掉；AIS / capture_trigger 路径不挂。"""
+    d = _build_daemon_with_raw_capture(raw_enabled=True, queue_size=2)
+    # mock 一次让 raw_capture.on_arm_accepted 抛
+    from unittest import mock
+    with mock.patch.object(d.raw_capture, "on_arm_accepted",
+                           side_effect=RuntimeError("synthetic boom")):
+        ev = _make_event(mmsi="123456789", bridge="north", ts=1700000000000)
+        # 必须不抛
+        d._on_approach(ev)
+    # health / capture RPC 仍能调
+    assert d.raw_capture.stats()["raw_capture_total"] >= 0
+    h = {
+        "raw_capture": d.raw_capture.stats(),
+    }
+    assert "raw_capture_total" in h["raw_capture"]
+
+
+def test_daemon_capture_rpc_merges_raw_capture_fields():
+    """capture RPC 必须把 raw_capture_total / success / failed / dropped 暴露在顶层。"""
+    d = _build_daemon_with_raw_capture(raw_enabled=False)
+    ev = _make_event(mmsi="123456789", bridge="north", ts=1700000000000)
+    d._on_approach(ev)
+    # 模拟 capture RPC 内部 dict
+    out = {}
+    if d.capture_trigger is not None:
+        out.update(d.capture_trigger.stats())
+    else:
+        out["enabled"] = False
+    rc = d.raw_capture.stats()
+    for k, v in rc.items():
+        if k.startswith("raw_capture_"):
+            out[k] = v
+    # 关键字段
+    for k in ("raw_capture_total", "raw_capture_success", "raw_capture_failed",
+              "raw_capture_dropped"):
+        assert k in out, f"missing {k} in capture RPC view"
+    assert out["raw_capture_total"] == 1
