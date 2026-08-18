@@ -159,7 +159,7 @@ ARM accepted 时，独立用 ffmpeg 重拉同一 RTSP 一帧到 `captures/raw/{b
 
 - 异步 worker + 有界队列，**绝不阻塞** AIS 主循环；
 - 路径清洗 `[A-Za-z0-9_]` 防 `mmsi` / `session_id` 注入；
-- 完整错误矩阵（ffmpeg 缺失 / URL 空 / RTSP 不可达 / 超时 / 0 字节文件 / 队列满）→ 各自 `failed/dropped` 计数；
+- 完整 14/14 错误矩阵（ffmpeg 缺失 / URL 空 / RTSP 不可达 / rc≠0 / 超时 / FileNotFoundError / spawn 异常 / output stat 失败 (磁盘满) / 0 字节文件 / 队列满 / makedirs 失败 / worker 异常 / on_arm 异常 / 空 session_id 等）→ 各自 `failed/dropped` 计数；
 - `bridge-capture.env` 兜底读取：systemd unit 只 `EnvironmentFile=bridge.env`，
   `start()` 阶段回退解析 `/etc/hangzhouwan/bridge-capture.env` 填入 `CAPTURE_*_URL`，
   避免改动 systemd unit（设计 Excludes）；
