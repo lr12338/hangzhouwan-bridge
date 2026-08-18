@@ -139,3 +139,13 @@
 ### 验证
 - 现场：`hangzhouwan-bridge.service` HEALTHY，MQTT connected，
   `bridge-ctl health` 正确显示 `events_today = 0`。
+
+## [Unreleased] - 2026-08-18 raw_capture 并行通路 (Loop 0 入口)
+
+### 文档
+- `docs/BASELINE_VERSIONS.md` 锁定 raw_capture 改造开始前两端（bridge 仓 + 抓拍端 C++）
+  的版本基线。HEAD `19ca22c`，激活 release `v0.5-capture-rejects-2f04520`；C++
+  `v5.3-capture-quality-f2-0.3-30dbdc0` (commit `30dbdc0`)；
+  bmodel_sha256 `d1c295c504888541c27e20fda500976725b9d13b6ef5c91842f247f52c31cfcd`。
+- 详细管线 / 8×8 JPEG 块成因 / 文件命名 / 运维命令将在 Loop 4 落地
+  `docs/CAPTURE_QUALITY.md`。
