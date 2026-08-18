@@ -153,8 +153,8 @@
 - `bridge_crossing/config.py::RawCaptureConfig` + `DEFAULT_RAW_CAPTURE` +
   `BridgeCrossingConfig.raw_capture` 字段；env 覆盖 `BRIDGE_RAW_CAPTURE_ENABLED` / `_DISABLED`。
 - `config/bridge.example.yaml` 新增 `raw_capture:` 段（默认 `enabled: false`）。
-- `tests/test_raw_capture.py`：24 个单测 (sanitize / config / env fallback /
-  client behavior 矩阵)。
+- `tests/test_raw_capture.py`：25 个单测 (sanitize / config / env fallback /
+  client behavior 矩阵；含 14/14 错误模式覆盖：ffmpeg 缺失/URL 空/rc≠0/超时/空文件/磁盘满/队列满)。
 - `tests/test_capture_trigger.py`：4 个新 case 验证
   `DaemonContext._on_approach` 转发 `on_arm_accepted`、session_id 取自
   `event.event_id`、异常隔离、capture RPC 暴露 raw_* 字段。
