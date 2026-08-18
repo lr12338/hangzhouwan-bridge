@@ -149,6 +149,25 @@ CrossingEvent 确认后由 `CaptureTriggerClient.confirm_crossing()` 清除去�
 
 **容错：** capture app 不可达 → 仅 `failed_total += 1` + warning 日志，AIS/Crossing/MQTT 继续运行。
 
+#### 3.5.1 原始参考帧（`raw_capture.py::RawCaptureClient`，v0.6 新增）
+
+ARM accepted 时，独立用 ffmpeg 重拉同一 RTSP 一帧到 `captures/raw/{bridge}_{mmsi}_{ts_ms}_{sid8}_raw.png`。
+与 `bridge_capture_app` **完全并行**：`_orig.jpg` 失败不影响 `_raw.png`，反之亦然。
+`_raw.png` **不**进入 `ready/`、**不**进 events JSONL；定位是审计轨与质量对比 ground truth。
+
+设计要点：
+
+- 异步 worker + 有界队列，**绝不阻塞** AIS 主循环；
+- 路径清洗 `[A-Za-z0-9_]` 防 `mmsi` / `session_id` 注入；
+- 完整错误矩阵（ffmpeg 缺失 / URL 空 / RTSP 不可达 / 超时 / 0 字节文件 / 队列满）→ 各自 `failed/dropped` 计数；
+- `bridge-capture.env` 兜底读取：systemd unit 只 `EnvironmentFile=bridge.env`，
+  `start()` 阶段回退解析 `/etc/hangzhouwan/bridge-capture.env` 填入 `CAPTURE_*_URL`，
+  避免改动 systemd unit（设计 Excludes）；
+- 计数经 `bridge-ctl capture --json` 暴露：`raw_capture_total / enqueued / success / failed / dropped / last_path / last_error`。
+
+**8×8 JPEG 块效应成因 + 抓拍清晰度基线 + 8×4 命名约定 + 运维命令 + 设计取舍**：
+详见 [CAPTURE_QUALITY.md](CAPTURE_QUALITY.md)（Loop 4 文档）。
+
 ### 3.6 数据源 (`sources/`)
 
 | 实现 | source_kind | 用途 |

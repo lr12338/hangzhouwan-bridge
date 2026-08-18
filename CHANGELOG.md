@@ -140,12 +140,53 @@
 - 现场：`hangzhouwan-bridge.service` HEALTHY，MQTT connected，
   `bridge-ctl health` 正确显示 `events_today = 0`。
 
-## [Unreleased] - 2026-08-18 raw_capture 并行通路 (Loop 0 入口)
+## [Unreleased] - 2026-08-18 raw_capture 并行通路 (v0.6-raw-capture)
+
+### 新增
+- `bridge_crossing/raw_capture.py::RawCaptureClient`：ARM accepted 时
+  ffmpeg 独立重拉同一 RTSP 一帧到 `captures/raw/{bridge}_{mmsi}_{ts}_{sid8}_raw.png`。
+  异步 worker + 有界队列，**绝不阻塞** AIS 主循环；路径清洗 `[A-Za-z0-9_]`
+  防注入；完整错误矩阵 (ffmpeg 缺失 / URL 空 / RTSP 不可达 / 超时 / 0 字节 /
+  队列满) → 各自 `failed/dropped` 计数；`bridge-capture.env` 兜底读取
+  (systemd unit 只 `EnvironmentFile=bridge.env`)。
+- `bridge_crossing/raw_capture.py::RawCaptureConfig` dataclass。
+- `bridge_crossing/config.py::RawCaptureConfig` + `DEFAULT_RAW_CAPTURE` +
+  `BridgeCrossingConfig.raw_capture` 字段；env 覆盖 `BRIDGE_RAW_CAPTURE_ENABLED` / `_DISABLED`。
+- `config/bridge.example.yaml` 新增 `raw_capture:` 段（默认 `enabled: false`）。
+- `tests/test_raw_capture.py`：24 个单测 (sanitize / config / env fallback /
+  client behavior 矩阵)。
+- `tests/test_capture_trigger.py`：4 个新 case 验证
+  `DaemonContext._on_approach` 转发 `on_arm_accepted`、session_id 取自
+  `event.event_id`、异常隔离、capture RPC 暴露 raw_* 字段。
+
+### 变更
+- `bridge_crossing/daemon.py`：
+  - `DaemonContext.__init__` 实例化 `RawCaptureClient`（始终；`enabled=False` 不启 worker）。
+  - `run()` 在 capture_trigger 之后 `raw_capture.start()`（gated by enabled）。
+  - `cleanup()` 加 `raw_capture.stop()`。
+  - `_on_approach` 在 `capture_trigger.on_approach` 之后转发
+    `raw_capture.on_arm_accepted(bridge, mmsi, ts_ms, session_id)`；
+    `session_id` 优先取 `event.event_id`，回退 `mmsi:trigger_ts_ms`。
+  - `health` RPC 新增 `raw_capture` 字段。
+  - `capture` RPC 合并 `raw_capture_total / enqueued / success / failed / dropped`
+    到顶层 + `raw_capture_config` 子字典（`bridge-ctl capture --json` 直接读）。
 
 ### 文档
-- `docs/BASELINE_VERSIONS.md` 锁定 raw_capture 改造开始前两端（bridge 仓 + 抓拍端 C++）
-  的版本基线。HEAD `19ca22c`，激活 release `v0.5-capture-rejects-2f04520`；C++
-  `v5.3-capture-quality-f2-0.3-30dbdc0` (commit `30dbdc0`)；
-  bmodel_sha256 `d1c295c504888541c27e20fda500976725b9d13b6ef5c91842f247f52c31cfcd`。
-- 详细管线 / 8×8 JPEG 块成因 / 文件命名 / 运维命令将在 Loop 4 落地
-  `docs/CAPTURE_QUALITY.md`。
+- `docs/BASELINE_VERSIONS.md`：锁定 raw_capture 改造前两端基线
+  (HEAD `19ca22c` / release `v0.5-capture-rejects-2f04520` /
+  C++ `v5.3-capture-quality-f2-0.3-30dbdc0` commit `30dbdc0` /
+  bmodel_sha256 `d1c295c504888541c27e20fda500976725b9d13b6ef5c91842f247f52c31cfcd`)。
+- `docs/CAPTURE_QUALITY.md` (新)：抓拍管线图 + 8×8 JPEG 块成因（libjpeg
+  二次压缩，DCT 8×8 量化伪影）+ 现有过滤参数语义 + raw_capture 命名约定
+  + 与 ready/ 的关系 + 运维命令（启用 / 看计数 / 拉帧 / 关闭回滚）+ 设计取舍。
+- `docs/ARCHITECTURE.md §3.5.1`：原始参考帧段落，指向 CAPTURE_QUALITY.md。
+
+### 验证
+- pytest 99 → 127 passed (新增 28：raw_capture 24 + daemon 接线 4)。
+- pytest `tests/test_raw_capture.py tests/test_capture_trigger.py -q` 全绿。
+- pytest `tests/ -q` 无回归。
+
+### 部署 (Loop 5 待 user 授权)
+- 不在生产强制启用 `raw_capture.enabled: true`（operator 手动翻）。
+- 不动 `systemd/hangzhouwan-bridge.service`（daemon 内部模块已自洽）。
+- 不修改 C++ `bridge_capture_app` 二进制。
